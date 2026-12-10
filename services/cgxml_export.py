@@ -5,6 +5,7 @@
 
 import errno
 import os
+import traceback
 from collections import defaultdict
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass, field
@@ -16,8 +17,8 @@ from qgis.core import (  # type: ignore
 )
 
 from . import (
-    cgxml_columns, cgxml_sources, codes, dxf_writer, fmt, outputs, siruta, stereo70,
-    xlsx_report,
+    cgxml_columns, cgxml_inventory, cgxml_reader, cgxml_sources, cgxml_uses, codes, dxf_writer,
+    fmt, outputs, siruta, stereo70, xlsx_report,
 )
 from .roles import normalize
 from .tasks import CadexTask, log
@@ -39,7 +40,7 @@ LABEL_DEFAULTS = {
     "sup_tot": ("", " mp"),
 }
 DEFAULT_LABELS = {"imobile": ("id", "ie"), "constructii": ("nr_constr", "destinatie")}
-# DXF label text height ceilings in metres; a construcție's stays below an imobil's
+# the largest text height of a DXF label, in metres; a construcție's stays below an imobil's
 LABEL_MAX_HEIGHT = {"imobile": 2.5, "constructii": 1.5}
 
 
@@ -99,6 +100,21 @@ def source_stem(paths) -> str:
             return _stem(paths[0])
         return os.path.basename(os.path.dirname(common + os.sep))
     return ""
+
+
+def shapefile_path(output_dir, base_name, layer_name) -> str:
+    """The Shapefile of a layer of the run named base_name."""
+    return os.path.join(output_dir, f"{base_name}_{table_name(layer_name)}.shp")
+
+
+def construction_shapefiles(output_dir, base_name, layer_name) -> list:
+    """The construcții Shapefiles in output_dir that a run named base_name can have written:
+    the one layer, named layer_name, and those of the destinații. A run replaces or removes them
+    all, so that the folder holds the construcții of one run only."""
+    single = shapefile_path(output_dir, base_name, layer_name)
+    found = cgxml_uses.shapefiles(output_dir, base_name)
+    return ([single] if os.path.exists(single) else []) + [
+        path for path in found if not _same_file(path, single)]
 
 
 def display_name(layer_name: str, base_name: str) -> str:
@@ -179,15 +195,18 @@ def read_all(paths, recursive=True, stop=_never, progress=None) -> ReadResult:
     # imobile split from one old imobil all carry its IE. Both are unique only within a UAT,
     # so two UATs converted together share numbers without sharing an imobil.
     for label, key in (("ID", "id"), ("IE", "ie")):
-        files_of = defaultdict(list)
+        records_of = defaultdict(list)
         for r in result.imobile:
             if r.get(key) is not None and (key == "id" or r.get("id") is None):
-                files_of[(r.get("uat_siruta") or "", r[key])].append(r["fisier"])
-        for (_uat, value), files in sorted(files_of.items()):
-            if len(files) > 1:
+                records_of[(r.get("uat_siruta") or "", r[key])].append(r)
+        for (_uat, value), records in sorted(records_of.items()):
+            if len(records) > 1:
                 message = (f"{label} {value} apare în "
-                           f"{fmt.count(len(files), 'fișier', 'fișiere')}")
-                result.warnings.extend((f, message) for f in files)
+                           f"{fmt.count(len(records), 'fișier', 'fișiere')}")
+                result.warnings.extend(
+                    (r["fisier"], cgxml_reader.Remark(message, cgxml_reader.DUPLICATE,
+                                                      ("L", r.get("_land"))))
+                    for r in records)
     return result
 
 
@@ -581,25 +600,32 @@ def percent_steps(report, start, end, total):
 
 
 def write_dxf(path, layer_names, label_config, imobile, constructii, stop=_never,
-              progress=None):
-    """Write the DXF through a temporary file. progress receives 0 to 1. Raises Canceled,
-    leaving the previous file, when stop() turns true."""
+              progress=None, uses=None):
+    """Write the DXF through a temporary file. uses, cgxml_uses.split() of the construcții,
+    puts those of each destinație on a layer of its own, in its color. progress receives 0 to
+    1. Raises Canceled, leaving the previous file, when stop() turns true."""
     from . import layer_style
     # a file holds one imobil and its construcții, so the file links them; an imobil's label
     # goes beside its construcții
     buildings = defaultdict(list)
     for record in constructii:
         buildings[record.get("fisier")].extend(record.get("rings") or [])
-    obstacles = {"imobile": lambda r: buildings.get(r.get("fisier"), []),
-                 "constructii": None}
+    # the QGIS style colors
+    layers = [("imobile", dxf_writer.cad_layer_name(layer_names["imobile"]),
+               layer_style.CADASTRAL_COLORS["imobile"], imobile)]
+    if uses is None:
+        layers.append(("constructii", dxf_writer.cad_layer_name(layer_names["constructii"]),
+                       layer_style.CADASTRAL_COLORS["constructii"], constructii))
+    else:
+        layers += [("constructii", use.cad_name, use.color, records) for use, records in uses]
     groups = []
-    # the QGIS style colors, with the nearest AutoCAD index for readers without true color
-    for which, records, index in (("imobile", imobile, 6), ("constructii", constructii, 4)):
+    for which, cad_layer, rgb, records in layers:
         config = label_config.get(which, [])
-        groups.append((dxf_writer.cad_layer_name(layer_names[which]),
-                       (index, layer_style.CADASTRAL_COLORS[which]), records,
+        obstacles = ((lambda r: buildings.get(r.get("fisier"), [])) if which == "imobile"
+                     else None)
+        groups.append((cad_layer, (dxf_writer.color_index(rgb), rgb), records,
                        lambda r, c=config: label_lines(r, c),
-                       {"obstacles": obstacles[which], "max_height": LABEL_MAX_HEIGHT[which]}))
+                       {"obstacles": obstacles, "max_height": LABEL_MAX_HEIGHT[which]}))
     with replacing(path) as temporary:
         if not dxf_writer.write(temporary, groups, stop, progress):
             raise Canceled()
@@ -612,7 +638,7 @@ class ConversionTask(CadexTask):
     result layers on the main thread."""
 
     def __init__(self, *, input_paths, recursive, output_dir, base_name, fmt,
-                 layouts, layer_names, label_config, finished_cb=None):
+                 layouts, layer_names, label_config, split=False, finished_cb=None):
         super().__init__("CADex: Conversie CGXML", finished_cb)
         self.input_paths = (cgxml_sources.split_paths(input_paths)
                             if isinstance(input_paths, str) else list(input_paths))
@@ -623,6 +649,9 @@ class ConversionTask(CadexTask):
         self.layouts = layouts
         self.layer_names = layer_names
         self.label_config = label_config
+        # the construcții as one layer for each destinație (cgxml_uses); Excel keeps them in
+        # one sheet, with the destinație in its column
+        self.split = split and fmt != "xlsx"
 
         self.file_count = 0
         self.read_count = 0
@@ -631,12 +660,24 @@ class ConversionTask(CadexTask):
         self.errors = []        # (file, message), unreadable files
         self.warnings = []      # (file, message), read with remarks
         self.outputs = {}       # "imobile"/"constructii" -> layer URI, "file" -> path
+        # with split, the construcții layers instead of outputs["constructii"]:
+        # [(cgxml_uses.Use, layer URI, construcții in it)]; for DXF without URI
+        self.use_layers = []
+        # the Shapefiles the run writes or removes
+        self._touched = []
         self.truncated = 0
         # cells of the Excel output cut to the length a cell holds
         self.cut_cells = 0
-        self.invalid = 0
+        # cgxml_geometry.check's counts by kind; None when the checks did not run, and then
+        # check_error says why
+        self.geometry_counts = None
+        self.check_error = ""
         # Romanian sentences on the features a writer refused
         self.write_notes = []
+        # the imobile and problems of the run for the panel beside the map, None when the run
+        # wrote nothing or the inventory could not be made; then inventory_error says why
+        self.inventory = None
+        self.inventory_error = ""
 
     def output_path(self) -> str:
         """The output file, or the output folder for Shapefile (one file per layer)."""
@@ -644,15 +685,16 @@ class ConversionTask(CadexTask):
             return self.output_dir
         return os.path.join(self.output_dir, self.base_name + EXTENSIONS[self.fmt])
 
-    def shapefile_paths(self):
-        return {which: os.path.join(
-            self.output_dir,
-            f"{self.base_name}_{table_name(self.layer_names[which])}.shp")
-            for which in ("imobile", "constructii")}
+    def shapefile_path(self, layer_name) -> str:
+        return shapefile_path(self.output_dir, self.base_name, layer_name)
 
     def output_paths(self) -> list:
         if self.fmt == "shp":
-            paths = list(self.shapefile_paths().values())
+            paths = [self.shapefile_path(self.layer_names[which])
+                     for which in ("imobile", "constructii")]
+            paths += [os.path.join(self.output_dir, cgxml_uses.shapefile_name(self.base_name, u))
+                      for u in cgxml_uses.KNOWN]
+            paths += self._touched
         else:
             paths = [self.output_path()]
         # a file that cannot be moved aside, such as a spatial index, is named in the error
@@ -661,7 +703,7 @@ class ConversionTask(CadexTask):
     def run(self):
         try:
             read = read_all(self.input_paths, self.recursive, self.stopped,
-                            lambda share: self.report(80.0 * share))
+                            lambda share: self.report(70.0 * share))
             self.file_count, self.read_count = read.file_count, read.read_count
             self.imobile, self.constructii = read.imobile, read.constructii
             self.errors, self.warnings = read.errors, read.warnings
@@ -673,31 +715,56 @@ class ConversionTask(CadexTask):
             if self.read_count == 0:
                 self.error_msg = nothing_read(self.errors)
                 return False
+            # every format builds the geometries: they are checked, and the panel of the
+            # window shows them on the map
+            for record in self.imobile + self.constructii:
+                record["_geometry"] = build_geometry(record.get("rings"))
+            self._check_geometry()
+            if self.stopped():
+                return False
             # once the outputs are in place the run is complete, even if canceled just then
             self._write_outputs()
+            self._take_inventory()
             return True
         except Canceled:
             return False
         except Exception as e:
             return self.failed("Conversie CGXML", e)
 
+    @property
+    def invalid(self) -> int:
+        """Outlines that are invalid or in several parts."""
+        return (self.geometry_counts or {}).get(cgxml_reader.INVALID, 0)
+
     def _records(self, which):
         return self.imobile if which == "imobile" else self.constructii
 
-    def _write_outputs(self):
-        if self.fmt in ("gpkg", "shp"):
-            for which in ("imobile", "constructii"):
-                for record in self._records(which):
-                    geometry = build_geometry(record.get("rings"))
-                    record["_geometry"] = geometry
-                    if geometry is not None and not geometry.isGeosValid():
-                        self.invalid += 1
-                        name = self.layer_names[which]
-                        self.warnings.append(
-                            (record["fisier"],
-                             f"geometrie invalidă în layerul {name}, "
-                             "păstrată așa cum este în fișier"))
+    def _check_geometry(self):
+        """Add the problems of cgxml_geometry to the warnings. The checks only report, so a
+        failure here is logged and leaves the run to write its outputs."""
+        # imported here: topology_check_service, which it uses, imports this module
+        from . import cgxml_geometry
+        try:
+            checked = cgxml_geometry.check(self.imobile, self.constructii, self.stopped,
+                                           lambda share: self.report(70.0 + 10.0 * share))
+        except Exception as error:
+            log(traceback.format_exc(), Qgis.MessageLevel.Critical)
+            self.check_error = str(error) or error.__class__.__name__
+            return
+        self.warnings.extend(checked.remarks)
+        self.geometry_counts = checked.counts
 
+    def _take_inventory(self):
+        """The run's cgxml_inventory for the window's panel. The outputs are in place by now,
+        so a failure here is logged and leaves the run complete."""
+        try:
+            self.inventory = cgxml_inventory.build(
+                self.imobile, self.constructii, self.errors, self.warnings, self.base_name)
+        except Exception as error:
+            log(traceback.format_exc(), Qgis.MessageLevel.Critical)
+            self.inventory_error = str(error) or error.__class__.__name__
+
+    def _write_outputs(self):
         os.makedirs(self.output_dir, exist_ok=True)
         # reading took the progress to 80
         if self.fmt in ("gpkg", "shp"):
@@ -705,8 +772,12 @@ class ConversionTask(CadexTask):
         elif self.fmt == "dxf":
             path = self.output_path()
             step = percent_steps(self.report, 80, 99, len(self.imobile) + len(self.constructii))
+            uses = None
+            if self.split:
+                uses = cgxml_uses.split([r for r in self.constructii if r.get("rings")])
             write_dxf(path, self.layer_names, self.label_config, self.imobile, self.constructii,
-                      self.stopped, lambda _share: step())
+                      self.stopped, lambda _share: step(), uses)
+            self.use_layers = [(use, "", len(records)) for use, records in uses or ()]
             self.outputs["file"] = path
         else:
             if self.stopped():
@@ -719,41 +790,63 @@ class ConversionTask(CadexTask):
             self.outputs["file"] = path
         self.report(100.0)
 
+    def _layer_plan(self) -> list:
+        """[(which, its records, layer name, cgxml_uses.Use or None)] of the layers to write:
+        the imobile, then the construcții as one layer or one for each destinație. Without
+        construcții with coordinates there is no construcții layer."""
+        plan = [("imobile", self.imobile, self.layer_names["imobile"], None)]
+        drawn = [r for r in self.constructii if r.get("_geometry") is not None]
+        if not drawn:
+            return plan
+        if not self.split:
+            return plan + [("constructii", self.constructii, self.layer_names["constructii"],
+                            None)]
+        return plan + [("constructii", records, use.title, use)
+                       for use, records in cgxml_uses.split(drawn)]
+
     def _write_layers(self):
         """The GeoPackage, or the Shapefiles, written through temporary files and put in place
-        together once both layers are complete. Without construcții with coordinates there is
-        no construcții layer, and a construcții Shapefile of an earlier run is removed."""
-        layers = [w for w in ("imobile", "constructii")
-                  if w == "imobile" or any(r.get("_geometry") for r in self._records(w))]
-        total = sum(1 for w in layers for r in self._records(w) if r.get("_geometry"))
+        together once every layer is complete. The construcții Shapefiles of an earlier run
+        with this name that this run does not write, as those of the destinații of a run with
+        a layer for each, are removed."""
+        plan = self._layer_plan()
+        total = sum(1 for _which, records, *_rest in plan for r in records
+                    if r.get("_geometry"))
         step = percent_steps(self.report, 80, 99, total)
-        written = {}
+        written = []
         if self.fmt == "gpkg":
             path = self.output_path()
             with replacing(path) as temporary:
-                for i, which in enumerate(layers):
-                    table = table_name(self.layer_names[which])
-                    self._write_layer(temporary, "GPKG", table, which, i > 0, step)
-                    written[which] = f"{path}|layername={table}"
+                for i, (which, records, name, _use) in enumerate(plan):
+                    table = table_name(name)
+                    self._write_layer(temporary, "GPKG", table, which, records, name, i > 0,
+                                      step)
+                    written.append(f"{path}|layername={table}")
                 if self.stopped():
                     raise Canceled()
         else:
-            shapefiles = self.shapefile_paths()
-            removed = [] if "constructii" in layers else [shapefiles["constructii"]]
-            with replacing_all([shapefiles[w] for w in layers], removed) as temporaries:
-                for which, temporary in zip(layers, temporaries):
-                    self._write_layer(temporary, "ESRI Shapefile", "", which, False, step)
-                    written[which] = shapefiles[which]
+            written = [self.shapefile_path(name) for _which, _records, name, _use in plan]
+            earlier = construction_shapefiles(self.output_dir, self.base_name,
+                                              self.layer_names["constructii"])
+            removed = [old for old in earlier if not any(_same_file(old, new) for new in written)]
+            self._touched = written + removed
+            with replacing_all(written, removed) as temporaries:
+                for (which, records, name, _use), temporary in zip(plan, temporaries):
+                    self._write_layer(temporary, "ESRI Shapefile", "", which, records, name,
+                                      False, step)
                 if self.stopped():
                     raise Canceled()
-        self.outputs.update(written)
+        for (which, records, _name, use), uri in zip(plan, written):
+            if use is None:
+                self.outputs[which] = uri
+            else:
+                self.use_layers.append((use, uri, len(records)))
         self.outputs["file"] = self.output_path()
 
-    def _write_layer(self, path, driver, table, which, append, step):
+    def _write_layer(self, path, driver, table, which, records, name, append, step):
         written, offered, truncated, error = write_vector(
-            path, driver, table, which, self.layouts[which], self._records(which),
+            path, driver, table, which, self.layouts[which], records,
             append=append, stop=self.stopped, step=step)
         self.truncated += truncated
         if written < offered:
-            self.write_notes.append(
-                unwritten_note(self.layer_names[which], offered - written, offered, error))
+            self.write_notes.append(unwritten_note(name, offered - written, offered, error))

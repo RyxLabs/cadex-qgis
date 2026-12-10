@@ -244,6 +244,12 @@ class Finding:
     unit: str
     detail: str
     geometry: QgsGeometry = field(repr=False)
+    # the indexes of subject and other in the lists the check was given, None where there is
+    # none: the other of a construcție is an imobil, except in BUILDING_OVERLAP
+    first: Optional[int] = field(default=None, repr=False)
+    second: Optional[int] = field(default=None, repr=False)
+    # in BUILDING_OUTSIDE, the vertex that is out of the imobil by the distance in detail
+    point: Optional[QgsGeometry] = field(default=None, repr=False)
 
     @property
     def is_area(self):
@@ -332,7 +338,7 @@ def check_invalid(items, stop: Callable[[], bool] = _never) -> List[Finding]:
     """Polygons that are not GEOS-valid. A building's sector is known after
     place_buildings."""
     found = []
-    for item in items:
+    for i, item in enumerate(items):
         if stop():
             break
         problem = validity_problem(item.geometry)
@@ -341,19 +347,21 @@ def check_invalid(items, stop: Callable[[], bool] = _never) -> List[Finding]:
         reason, where = problem
         found.append(Finding(
             INVALID, ERROR, _sector_text(item.sector), item.name, "", None, "",
-            f"{item.name[0].upper()}{item.name[1:]}: {reason}.", where))
+            f"{item.name[0].upper()}{item.name[1:]}: {reason}.", where, first=i))
     return found
 
 
 def check_overlaps(coverage, min_area=MIN_AREA, stop=_never, roads=ROADS,
-                   min_width=SNAP_PRECISION) -> List[Finding]:
+                   min_width=SNAP_PRECISION, progress=None) -> List[Finding]:
     """Pairs of imobile sharing more than min_area, wider than min_width somewhere; with a
-    road of the roads sector only a warning."""
+    road of the roads sector only a warning. progress receives 0 to 1."""
     parcels, index = coverage.parcels, coverage.index
     found = []
     for i, a in enumerate(parcels):
         if stop():
             break
+        if progress is not None and i % 100 == 0:
+            progress(i / len(parcels))
         if a.clean is None:
             continue
         for j in index.intersects(a.clean.boundingBox()):
@@ -371,7 +379,7 @@ def check_overlaps(coverage, min_area=MIN_AREA, stop=_never, roads=ROADS,
                 OVERLAP, WARNING if on_road else ERROR, _sector_text(a.sector, b.sector),
                 a.name, b.name, round(area, 4), "mp",
                 f"Imobilele {a.label} și {b.label} se suprapun pe {fmt.area(area, 3)}.",
-                shared))
+                shared, first=i, second=j))
     return found
 
 
@@ -848,7 +856,7 @@ def check_buildings(buildings, coverage, tolerance=BUILDING_TOLERANCE,
     parcels = coverage.parcels
     place_buildings(buildings, coverage, stop)
     found = []
-    for b in buildings:
+    for n, b in enumerate(buildings):
         if stop():
             break
         if b.clean is None or b.placement is None:
@@ -859,7 +867,7 @@ def check_buildings(buildings, coverage, tolerance=BUILDING_TOLERANCE,
             found.append(Finding(
                 LINK_MISSING, WARNING, _sector_text(b.sector), b.name, "", None, "",
                 f"Construcția {b.label} indică imobilul '{b.link}', care nu există "
-                f"în datele verificate.{used}", b.clean.pointOnSurface()))
+                f"în datele verificate.{used}", b.clean.pointOnSurface(), first=n))
         if not cover:
             detail = f"Construcția {b.label} nu se află pe niciun imobil."
             if own is not None:
@@ -867,7 +875,7 @@ def check_buildings(buildings, coverage, tolerance=BUILDING_TOLERANCE,
                           "nu se află pe niciun imobil.")
             found.append(Finding(
                 BUILDING_ALONE, ERROR, _sector_text(b.sector), b.name, "",
-                round(b.clean.area(), 4), "mp", detail, b.clean))
+                round(b.clean.area(), 4), "mp", detail, b.clean, first=n))
             continue
         parcel = parcels[own]
         if parcel.clean is None:
@@ -880,14 +888,15 @@ def check_buildings(buildings, coverage, tolerance=BUILDING_TOLERANCE,
                 round(cover[best], 4), "mp",
                 f"Construcția {b.label} aparține imobilului {parcel.label}, dar stă în cea "
                 f"mai mare parte pe imobilul {other.label} ({fmt.area(cover[best], 2)} din "
-                f"{fmt.area(b.clean.area(), 2)}).", on_other or b.clean))
+                f"{fmt.area(b.clean.area(), 2)}).", on_other or b.clean, first=n, second=best))
             continue
         out = outside(b.geometry, parcel.clean, tolerance, b.clean)
         if out is None:
             continue
         # the imobil the outside part lies on most, if any
         neighbours = [j for j in cover if j != own]
-        other = parcels[max(neighbours, key=lambda j: cover[j])].name if neighbours else ""
+        nearest = max(neighbours, key=lambda j: cover[j]) if neighbours else None
+        other = parcels[nearest].name if nearest is not None else ""
         if out.distance > tolerance:
             value, unit = round(out.distance, 4), "m"
             detail = (f"Un punct al construcției {b.label} iese din imobilul {parcel.label} cu "
@@ -899,7 +908,8 @@ def check_buildings(buildings, coverage, tolerance=BUILDING_TOLERANCE,
                       f"({fmt.area(out.area, 3)} în afară).")
         found.append(Finding(
             BUILDING_OUTSIDE, ERROR, _sector_text(parcel.sector), b.name, other, value, unit,
-            detail, out.point if out.point is not None and out.area <= 1e-6 else out.ground))
+            detail, out.point if out.point is not None and out.area <= 1e-6 else out.ground,
+            first=n, second=nearest, point=out.point if out.distance > tolerance else None))
 
     bindex = _index(buildings)
     for i, a in enumerate(buildings):
@@ -920,7 +930,7 @@ def check_buildings(buildings, coverage, tolerance=BUILDING_TOLERANCE,
                     BUILDING_OVERLAP, ERROR, _sector_text(a.sector, b.sector), a.name, b.name,
                     round(area, 4), "mp",
                     f"Construcțiile {a.label} și {b.label} se suprapun pe "
-                    f"{fmt.area(area, 3)}.", shared))
+                    f"{fmt.area(area, 3)}.", shared, first=i, second=j))
     return found
 
 

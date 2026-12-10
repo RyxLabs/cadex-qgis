@@ -3,9 +3,10 @@
 # SPDX-License-Identifier: GPL-2.0-or-later
 """The plugin class: toolbar, menu and actions, built from the catalog in features.py."""
 
+import traceback
 import weakref
 
-from qgis.PyQt.QtCore import QCoreApplication, QEvent, QObject  # type: ignore
+from qgis.PyQt.QtCore import QCoreApplication, QEvent, QObject, Qt  # type: ignore
 from qgis.core import Qgis, QgsApplication, QgsMessageLog  # type: ignore
 
 from . import features, icons
@@ -55,6 +56,9 @@ class Cadex:
         self._built_with = {}
         # the Setări window while it is open
         self._settings = None
+        # the Imobile CGXML panel, made at its first use, and the menu action that shows it
+        self._panel = None
+        self.panel_action = None
         self._tooltips = {}
         # whether the actions carry the icons for a dark palette
         self._dark = False
@@ -111,9 +115,18 @@ class Cadex:
             elif method in self.actions:
                 self.toolbar.addAction(self.actions[method])
 
+        # checked while the panel is in front, as the entries of View > Panels; it is not a tool
+        # of the catalog, so the toolbar and the help window leave it out
+        self.panel_action = QAction(self.tr("Panoul Imobile CGXML"), self.iface.mainWindow())
+        self.panel_action.setObjectName("CadexCgxmlPanelAction")
+        self.panel_action.setCheckable(True)
+        self.panel_action.triggered.connect(self._on_panel_action)
+
         for method in features.MENU:
             if method in self.actions:
                 self.iface.addPluginToVectorMenu(self.menu_name, self.actions[method])
+            if method == "convert_cgxml":
+                self.iface.addPluginToVectorMenu(self.menu_name, self.panel_action)
 
         # QGIS registers the main window's actions for its shortcut list some time after the
         # plugins are loaded, which wraps each tooltip in <b>; ours is put back on any change
@@ -148,7 +161,12 @@ class Cadex:
         self._dialogs.clear()
         self._built_with.clear()
         self._settings = None
-        for action in self.actions.values():
+        self._remove_panel()
+        actions = list(self.actions.values())
+        if self.panel_action is not None:
+            actions.append(self.panel_action)
+            self.panel_action = None
+        for action in actions:
             self.iface.removePluginVectorMenu(self.menu_name, action)
             # parented to the main window, so without an explicit delete every plugin reload
             # leaves the old actions behind
@@ -209,9 +227,10 @@ class Cadex:
         except RuntimeError:
             pass
 
-    def _show_tool(self, method, dialog_class):
+    def _show_tool(self, method, dialog_class, connect=None):
         """Show the tool's window, reusing the open one. Closing only hides it; a hidden
-        window takes the palette in use when it is shown again."""
+        window takes the palette in use when it is shown again. connect(window) is called
+        once for a new window."""
         dialog = self._dialogs.get(method)
         if dialog is not None:
             try:
@@ -225,6 +244,8 @@ class Cadex:
                 self._built_with.pop(method, None)
         dialog = dialog_class(iface=self.iface, parent=self.iface.mainWindow())
         dialog.help_requested.connect(self.show_help)
+        if connect is not None:
+            connect(dialog)
         self._dialogs[method] = dialog
         self._built_with[method] = _name_patterns()
         dialog.show()
@@ -234,7 +255,69 @@ class Cadex:
 
     def convert_cgxml(self):
         from .dialogs.cgxml_dialog import CgxmlDialog
-        return self._show_tool("convert_cgxml", CgxmlDialog)
+
+        def connect(dialog):
+            dialog.converted.connect(self.show_conversion)
+            dialog.panel_requested.connect(self.show_panel)
+        return self._show_tool("convert_cgxml", CgxmlDialog, connect)
+
+    def _make_panel(self):
+        """The Imobile CGXML panel, made at its first use: a conversion, the menu or the
+        Conversie CGXML window."""
+        if self._panel is None:
+            from .dialogs.cgxml_panel import CgxmlPanel
+            panel = CgxmlPanel(self.iface, self.iface.mainWindow())
+            panel.help_requested.connect(self.show_help)
+            panel.convert_requested.connect(self.convert_cgxml)
+            if self.panel_action is not None:
+                panel.setToggleVisibilityAction(self.panel_action)
+            self.iface.addDockWidget(Qt.DockWidgetArea.RightDockWidgetArea, panel)
+            self._panel = panel
+        return self._panel
+
+    def _panel_failed(self):
+        QgsMessageLog.logMessage(traceback.format_exc(), PLUGIN_NAME,
+                                 level=Qgis.MessageLevel.Critical)
+        self.iface.messageBar().pushMessage(
+            PLUGIN_NAME, self.tr("Panoul Imobile CGXML nu a putut fi afișat. Detaliile "
+                                 "tehnice sunt în jurnalul de mesaje al QGIS, în fila "
+                                 "CADex."), level=Qgis.MessageLevel.Warning)
+
+    def show_panel(self):
+        """Show the Imobile CGXML panel in front, with the last conversion of the project or,
+        before the first one, the button that opens Conversie CGXML."""
+        try:
+            panel = self._make_panel()
+            panel.setUserVisible(True)
+            panel.raise_()
+        except Exception:
+            self._panel_failed()
+        return self._panel
+
+    def _on_panel_action(self, _checked=False):
+        # once the panel exists, the action toggles it through setToggleVisibilityAction
+        if self._panel is None:
+            self.show_panel()
+
+    def show_conversion(self, inventory):
+        """The Imobile CGXML panel with the imobile and problems of a conversion. A failure
+        here leaves the conversion and its result window as they are."""
+        try:
+            self._make_panel().show_inventory(inventory)
+        except Exception:
+            self._panel_failed()
+        return self._panel
+
+    def _remove_panel(self):
+        panel, self._panel = self._panel, None
+        if panel is None:
+            return
+        try:
+            panel.dispose()
+            self.iface.removeDockWidget(panel)
+            panel.deleteLater()
+        except RuntimeError:
+            pass  # already destroyed
 
     def intravilan_report(self):
         from .dialogs.intravilan_dialog import IntravilanDialog

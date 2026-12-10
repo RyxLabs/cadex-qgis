@@ -8,11 +8,16 @@ import os
 import re
 import threading
 
-from qgis.PyQt.QtCore import QEvent, QObject, QRectF, Qt, QTimer, pyqtSignal  # type: ignore
-from qgis.PyQt.QtGui import QPainter, QPalette, QTextOption  # type: ignore
+from qgis.PyQt.QtCore import (  # type: ignore
+    QEvent, QModelIndex, QObject, QRectF, Qt, QTimer, pyqtSignal,
+)
+from qgis.PyQt.QtGui import (  # type: ignore
+    QBrush, QColor, QLinearGradient, QPainter, QPalette, QTextOption,
+)
 from qgis.PyQt.QtWidgets import (  # type: ignore
-    QButtonGroup, QCheckBox, QComboBox, QFileDialog, QFormLayout, QFrame, QHBoxLayout, QLabel,
-    QLineEdit, QListWidget, QListWidgetItem, QSizePolicy, QToolButton, QVBoxLayout, QWidget,
+    QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QFileDialog,
+    QFormLayout, QFrame, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem,
+    QSizePolicy, QTableView, QToolButton, QVBoxLayout, QWidget,
 )
 from qgis.core import Qgis, QgsIconUtils, QgsProject, QgsVectorLayer  # type: ignore
 
@@ -1169,6 +1174,215 @@ class StatusLabel(QWidget):
 
     def text(self):
         return self._label.text()
+
+
+# --- tables ---
+
+class FrozenColumnTable(QTableView):
+    """A table whose first column stays at its left edge while the other columns scroll
+    sideways under it, with a shadow on its edge while they do.
+
+    The column is a second view laid over the table, on the same model and selection. Its
+    clicks, context menus and wheel events are passed to the table, and it follows the
+    table's selection settings, row height, column width and sorting. Hiding the table's
+    first column hides it."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        frozen = self.frozen = QTableView(self)
+        frozen.setFocusPolicy(Qt.FocusPolicy.NoFocus)
+        frozen.setFrameShape(QFrame.Shape.NoFrame)
+        # the QGIS dark themes give every item view a border and a padding, which would move
+        # the column 2 px off its rows
+        frozen.setStyleSheet("QTableView { border: none; padding: 0px; }")
+        frozen.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        frozen.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        frozen.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        frozen.verticalHeader().hide()
+        frozen.horizontalHeader().setStretchLastSection(False)
+        frozen.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        frozen.horizontalHeader().setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self._frozen_viewport = frozen.viewport()
+        self._frozen_viewport.installEventFilter(self)
+        self.shadow = _ColumnShadow(self)
+
+        header, top = self.horizontalHeader(), frozen.horizontalHeader()
+        header.sectionResized.connect(self._place)
+        top.sectionResized.connect(self._on_frozen_resized)
+        header.sortIndicatorChanged.connect(top.setSortIndicator)
+        top.sortIndicatorChanged.connect(header.setSortIndicator)
+        self.verticalHeader().sectionResized.connect(
+            lambda row, _old, size: frozen.setRowHeight(row, size))
+        self.verticalScrollBar().valueChanged.connect(frozen.verticalScrollBar().setValue)
+        frozen.verticalScrollBar().valueChanged.connect(self.verticalScrollBar().setValue)
+        self.horizontalScrollBar().valueChanged.connect(self._show_shadow)
+        frozen.pressed.connect(self._on_frozen_pressed)
+        frozen.clicked.connect(self.clicked.emit)
+        frozen.doubleClicked.connect(self.doubleClicked.emit)
+        frozen.activated.connect(self.activated.emit)
+        frozen.customContextMenuRequested.connect(self._frozen_menu)
+        top.customContextMenuRequested.connect(self._frozen_header_menu)
+        # scrollTo moves a cell out from under the frozen column by the pixels it covers
+        self.setHorizontalScrollMode(QAbstractItemView.ScrollMode.ScrollPerPixel)
+
+    # the settings the column follows, so it selects and looks as the table does
+
+    def setModel(self, model):
+        super().setModel(model)
+        self.frozen.setModel(model)
+        self.frozen.setSelectionModel(self.selectionModel())
+        self._place()
+
+    def setSelectionBehavior(self, behavior):
+        super().setSelectionBehavior(behavior)
+        self.frozen.setSelectionBehavior(behavior)
+
+    def setSelectionMode(self, mode):
+        super().setSelectionMode(mode)
+        self.frozen.setSelectionMode(mode)
+
+    def setAlternatingRowColors(self, enable):
+        super().setAlternatingRowColors(enable)
+        self.frozen.setAlternatingRowColors(enable)
+
+    def setWordWrap(self, on):
+        super().setWordWrap(on)
+        self.frozen.setWordWrap(on)
+
+    def setVerticalScrollMode(self, mode):
+        # the two vertical scroll bars copy each other's value, so both count in one unit
+        super().setVerticalScrollMode(mode)
+        self.frozen.setVerticalScrollMode(mode)
+
+    def setSortingEnabled(self, enable):
+        super().setSortingEnabled(enable)
+        top, header = self.frozen.horizontalHeader(), self.horizontalHeader()
+        top.setSortIndicatorShown(enable)
+        top.setSectionsClickable(enable)
+        top.setSortIndicator(header.sortIndicatorSection(), header.sortIndicatorOrder())
+
+    # the column in view
+
+    def _frozen_width(self) -> int:
+        """How much of the viewport the frozen column covers; 0 when it is not shown."""
+        model = self.model()
+        if model is None or model.columnCount() == 0 or self.isColumnHidden(0):
+            return 0
+        return min(self.columnWidth(0), self.viewport().width())
+
+    def _place(self, *_args):
+        """Lay the column over the table's left edge, as wide as the table's first column and
+        as tall as its header and rows."""
+        frozen = self.frozen
+        width = self._frozen_width()
+        if not width:
+            frozen.hide()
+            self.shadow.hide()
+            return
+        for column in range(1, self.model().columnCount()):
+            frozen.setColumnHidden(column, True)
+        if frozen.columnWidth(0) != self.columnWidth(0):
+            frozen.setColumnWidth(0, self.columnWidth(0))
+        # setting it walks every row, so only when it differs
+        rows = self.verticalHeader().defaultSectionSize()
+        if frozen.verticalHeader().defaultSectionSize() != rows:
+            frozen.verticalHeader().setDefaultSectionSize(rows)
+        header = self.horizontalHeader()
+        height = 0 if header.isHidden() else header.height()
+        frozen.horizontalHeader().setVisible(bool(height))
+        frozen.horizontalHeader().setFixedHeight(height)
+        area = self.viewport().geometry()
+        frozen.setGeometry(area.left(), area.top() - height, width, area.height() + height)
+        frozen.show()
+        shadow = max(min(_ColumnShadow.WIDTH, area.width() - width), 0)
+        self.shadow.setGeometry(area.left() + width, area.top() - height, shadow,
+                                area.height() + height)
+        self._show_shadow()
+
+    def _show_shadow(self, *_args):
+        # only while a column lies under the frozen one
+        self.shadow.setVisible(self.horizontalScrollBar().value() > 0
+                               and not self.frozen.isHidden() and self.shadow.width() > 0)
+
+    def _on_frozen_resized(self, column, _old, size):
+        # the frozen header covers the table's own edge of the column: a drag on it resizes both
+        if column == 0 and size > 0 and size != self.columnWidth(0) and self._frozen_width():
+            self.setColumnWidth(0, size)
+
+    def updateGeometries(self):
+        super().updateGeometries()
+        self._place()
+
+    def scrollTo(self, index, hint=QAbstractItemView.ScrollHint.EnsureVisible):
+        width = self._frozen_width()
+        if not index.isValid() or not width:
+            super().scrollTo(index, hint)
+            return
+        bar = self.horizontalScrollBar()
+        if index.column() == 0:
+            # the column is always in view: only the rows scroll to it
+            kept = bar.value()
+            super().scrollTo(index, hint)
+            bar.setValue(kept)
+            return
+        super().scrollTo(index, hint)
+        covered = width - self.visualRect(index).left()
+        if covered > 0:
+            bar.setValue(bar.value() - covered)
+
+    def indexAt(self, pos):
+        # a point on the frozen column is on its cell, not on the one scrolled under it
+        if 0 <= pos.x() < self._frozen_width():
+            row = self.rowAt(pos.y())
+            return self.model().index(row, 0) if row >= 0 else QModelIndex()
+        return super().indexAt(pos)
+
+    # what the column passes on to the table
+
+    def _on_frozen_pressed(self, index):
+        # the table gets keyboard focus, so the arrow keys and Ctrl+C work after the click
+        self.setFocus(Qt.FocusReason.MouseFocusReason)
+        self.pressed.emit(index)
+
+    def _frozen_menu(self, pos):
+        if self.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu:
+            self.customContextMenuRequested.emit(
+                self.viewport().mapFromGlobal(self._frozen_viewport.mapToGlobal(pos)))
+
+    def _frozen_header_menu(self, pos):
+        header, top = self.horizontalHeader(), self.frozen.horizontalHeader()
+        if header.contextMenuPolicy() == Qt.ContextMenuPolicy.CustomContextMenu:
+            header.customContextMenuRequested.emit(
+                header.viewport().mapFromGlobal(top.viewport().mapToGlobal(pos)))
+
+    def eventFilter(self, watched, event):
+        # the wheel over the column scrolls the table, sideways too
+        if watched is self._frozen_viewport and event.type() == QEvent.Type.Wheel:
+            QApplication.sendEvent(self.viewport(), event)
+            return True
+        return super().eventFilter(watched, event)
+
+
+class _ColumnShadow(QWidget):
+    """The shadow the frozen column of a FrozenColumnTable casts on the cells under it."""
+
+    WIDTH = 8
+
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents)
+        self.hide()
+
+    def paintEvent(self, _event):
+        # on a dark window the shadow needs more opacity to be as visible
+        alpha = 110 if _ui_helpers.dark_ui() else 45
+        gradient = QLinearGradient(0, 0, self.width(), 0)
+        gradient.setColorAt(0.0, QColor(0, 0, 0, alpha))
+        gradient.setColorAt(0.35, QColor(0, 0, 0, alpha // 3))
+        gradient.setColorAt(1.0, QColor(0, 0, 0, 0))
+        painter = QPainter(self)
+        painter.fillRect(self.rect(), QBrush(gradient))
+        painter.end()
 
 
 class LinkedText(QLabel):

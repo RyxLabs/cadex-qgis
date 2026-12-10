@@ -823,5 +823,48 @@ class DeclaredAreaTests(unittest.TestCase):
         self.assertEqual(warnings, [])
 
 
+class RemarkTests(unittest.TestCase):
+    """Every warning names what it is about, so it can be shown on the map: the imobil or a
+    construcție by its id in the file, or the whole file."""
+
+    @staticmethod
+    def about(warnings):
+        return [(warning.kind, warning.target) for warning in warnings]
+
+    def test_a_value_that_is_not_a_number_names_the_record_it_belongs_to(self):
+        _imobile, _constructii, warnings = reader.parse_bytes(document(
+            land("<CADSECTOR>12A</CADSECTOR>"), building(values="<LEVELSNO>P+1</LEVELSNO>")),
+            "501.cgxml")
+        self.assertEqual(self.about(warnings), [(reader.NOT_A_NUMBER, ("L", "1")),
+                                                (reader.NOT_A_NUMBER, ("B", "7"))])
+
+    def test_an_area_that_differs_names_the_outline_it_was_computed_from(self):
+        _imobile, _constructii, warnings = reader.parse_bytes(document(
+            land("<MEASUREDAREA>150</MEASUREDAREA>"),
+            building(values="<MEASUREDAREA>9.5</MEASUREDAREA>"), *points([A, B, C, D]),
+            *points([E, F, G, H], owner="<BUILDINGID>7</BUILDINGID>", first=20)), "501.cgxml")
+        self.assertEqual(self.about(warnings), [(reader.AREA, ("L", "1")),
+                                                (reader.AREA, ("B", "7"))])
+
+    def test_points_that_build_no_geometry_name_what_stays_off_the_map(self):
+        outline = [(25.1, 45.1), (25.2, 45.1), (25.2, 45.2), (25.1, 45.2)]
+        _imobile, _constructii, warnings = reader.parse_bytes(document(
+            land(), building(), *points(outline),
+            *points(outline, owner="<BUILDINGID>7</BUILDINGID>", first=10)), "501.cgxml")
+        self.assertEqual(self.about(warnings), [(reader.UNBUILT, ("L", "1")),
+                                                (reader.UNBUILT, ("B", "7"))])
+
+    def test_elements_without_the_id_of_the_imobil_are_about_the_whole_file(self):
+        _imobile, _constructii, warnings = reader.parse_bytes(
+            document(land(), *points([A, B, C, D], owner="")), "501.cgxml")
+        self.assertEqual(self.about(warnings), [(reader.UNLINKED, None)])
+
+    def test_the_records_carry_the_ids_the_remarks_name(self):
+        [record], [construction], _warnings = reader.parse_bytes(
+            document(land(), building()), "501.cgxml")
+        self.assertEqual((record["_land"], construction["_land"], construction["_building"]),
+                         ("1", "1", "7"))
+
+
 if __name__ == "__main__":
     unittest.main()

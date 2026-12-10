@@ -391,4 +391,10 @@ def fake_iface():
         def removePluginVectorMenu(self, menu, action):
             self.vector_menu.remove((menu, action))
 
+        def addDockWidget(self, area, dock):
+            self._window.addDockWidget(area, dock)
+
+        def removeDockWidget(self, dock):
+            self._window.removeDockWidget(dock)
+
     return FakeIface()

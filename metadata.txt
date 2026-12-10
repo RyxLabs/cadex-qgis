@@ -5,7 +5,7 @@ qgisMaximumVersion=4.99
 description=Romanian cadastre tools for CGXML files: conversion, comparison, topology checks, intravilan / extravilan report and deed area reduction.
 about=Tools for Romanian systematic cadastre work with CGXML files (ANCPI / OCPI, eTerra). The interface is in Romanian.
 
-    * CGXML conversion: the .cgxml files of a folder, a ZIP archive or a file selection become an imobile (property) layer and a construcții (building) layer, as GeoPackage, Shapefile, DXF with labels or Excel, with the columns and field names you choose.
+    * CGXML conversion: the .cgxml files of a folder, a ZIP archive or a file selection become an imobile (property) layer and a construcții (building) layer, as GeoPackage, Shapefile, DXF with labels or Excel, with the columns and field names you choose. A panel beside the map lists the imobile and the problems found, each shown on the map with a click.
     * Intravilan / extravilan report: the area of every imobil inside and outside the intravilan, as a classified layer and an Excel report.
     * Area reduction: reduces the deed areas of a parcel list proportionally so that they add up to a measured contour, and never increases them; parcels with a CF/IE (land book number or electronic identifier) keep theirs.
     * Comparator: two layers, or two sets of CGXML files paired by file name or by IE, with the imobile and construcții added, removed and changed.
@@ -17,10 +17,27 @@ about=Tools for Romanian systematic cadastre work with CGXML files (ANCPI / OCPI
     The website cadex.ro, by the same author, validates, compares and queries CGXML files in the browser; the validator, the comparator and the predefined queries are free for one file at a time.
 
     No extra Python packages are needed.
-version=0.3.0
+version=0.4.0
 author=RyxLabs
 email=hello@ryxlabs.dev
-changelog=0.3.0:
+changelog=0.4.0:
+    Adăugat:
+    * Conversie CGXML: panoul Imobile CGXML de lângă hartă listează imobilele și problemele conversiei, iar un clic le arată pe hartă
+    * Conversie CGXML verifică și geometria: contururi invalide, suprapuneri și construcții ieșite din imobil
+    * Conversie CGXML poate scrie construcțiile câte un layer pe destinație, fiecare în culoarea ei
+    Corectat:
+    * DXF: o etichetă poate fi găsită în programele CAD după textul ei; spațiile erau scrise ca spații fixe
+    * DXF: culorile layerelor, metrul ca unitate și vederea inițială nu mai depind de fișierul header.dxf al GDAL
+    * Conversie CGXML: un rezultat care înlocuiește unul deschis în proiect îi ia locul în lista de layere, în grupul lui, în loc să lase un grup gol
+    Added:
+    * Conversie CGXML: the Imobile CGXML panel beside the map lists the imobile and the problems of the conversion, and a click shows them on the map
+    * Conversie CGXML also checks the geometry: invalid outlines, overlaps and construcții reaching out of their imobil
+    * Conversie CGXML can write the construcții to one layer per destinație, each in its own colour
+    Fixed:
+    * DXF: a label can be found by its text in CAD programs; its spaces were written as non-breaking spaces
+    * DXF: the layer colours, the metre as the unit and the opening view no longer depend on GDAL's header.dxf file
+    * Conversie CGXML: a result that replaces one open in the project takes its place in the layer list, in its group, instead of leaving an empty group
+    0.3.0:
     Adăugat:
     * Topologie Construcții are o toleranță, 'Ieșire construcții' în fereastră și 'Cât poate ieși construcția din imobil' în Processing (implicit 1 cm): o construcție se taie când un punct al ei iese din imobil cu mai mult decât toleranța sau când o parte a ei mai lată decât toleranța stă în afara imobilului. Verificare Topologică raportează după aceeași regulă
     * Verificare Topologică raportează golurile închise între imobile din două sau mai multe sectoare, ca avertismente

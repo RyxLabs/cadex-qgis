@@ -105,10 +105,12 @@ def cadastral_label_parts(which: str, names):
     return [(names[k], "") for k in ("nr_constr", "destinatie") if k in names]
 
 
-def style_cadastral(layer, which: str, label_parts):
-    """Outline without fill and label for a Conversie CGXML layer."""
+def style_cadastral(layer, which: str, label_parts, color=None):
+    """Outline without fill and label for a Conversie CGXML layer, in color, "#rrggbb", or in
+    the CADASTRAL_COLORS one of which."""
     width = 0.5 if which == "imobile" else 0.4
-    layer.setRenderer(QgsSingleSymbolRenderer(_outline_symbol(CADASTRAL_COLORS[which], width)))
+    outline = _outline_symbol(color or CADASTRAL_COLORS[which], width)
+    layer.setRenderer(QgsSingleSymbolRenderer(outline))
     _apply_labels(layer, label_expression(label_parts), min_scale=LABEL_MIN_SCALE[which])
     layer.triggerRepaint()
 

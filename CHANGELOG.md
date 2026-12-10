@@ -7,6 +7,42 @@ The entries of the newest version, under the same headings, are also the `change
 A version still in progress is headed `## <version> - unreleased`; on release day,
 `unreleased` is replaced with the date (YYYY-MM-DD).
 
+## 0.4.0 - 2026-12-10
+
+### Adăugat
+
+- Conversie CGXML: panoul Imobile CGXML de lângă hartă listează imobilele și problemele
+  conversiei, iar un clic le arată pe hartă.
+- Conversie CGXML verifică și geometria: contururi invalide, suprapuneri și construcții ieșite
+  din imobil.
+- Conversie CGXML poate scrie construcțiile câte un layer pe destinație, fiecare în culoarea ei.
+
+### Corectat
+
+- DXF: o etichetă poate fi găsită în programele CAD după textul ei; spațiile erau scrise ca
+  spații fixe.
+- DXF: culorile layerelor, metrul ca unitate și vederea inițială nu mai depind de fișierul
+  header.dxf al GDAL.
+- Conversie CGXML: un rezultat care înlocuiește unul deschis în proiect îi ia locul în lista de
+  layere, în grupul lui, în loc să lase un grup gol.
+
+### Added
+
+- Conversie CGXML: the Imobile CGXML panel beside the map lists the imobile and the problems of
+  the conversion, and a click shows them on the map.
+- Conversie CGXML also checks the geometry: invalid outlines, overlaps and construcții reaching
+  out of their imobil.
+- Conversie CGXML can write the construcții to one layer per destinație, each in its own colour.
+
+### Fixed
+
+- DXF: a label can be found by its text in CAD programs; its spaces were written as
+  non-breaking spaces.
+- DXF: the layer colours, the metre as the unit and the opening view no longer depend on GDAL's
+  header.dxf file.
+- Conversie CGXML: a result that replaces one open in the project takes its place in the layer
+  list, in its group, instead of leaving an empty group.
+
 ## 0.3.0 - 2026-11-20
 
 ### Adăugat

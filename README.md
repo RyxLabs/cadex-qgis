@@ -23,7 +23,10 @@ instrumentele funcționează pe o instalare QGIS standard, fără pachete suplim
 
 **Conversie CGXML.** Alegeți folderul cu livrarea, iar imobilele și construcțiile apar pe
 hartă, colorate și etichetate, cu coloanele și numele de câmp alese de dumneavoastră. Același
-rezultat se poate scrie și ca Shapefile, DXF sau Excel.
+rezultat se poate scrie și ca Shapefile, DXF sau Excel, cu construcțiile într-un layer sau
+câte unul pentru fiecare destinație. Lângă hartă, panoul Imobile CGXML listează imobilele și
+problemele conversiei, inclusiv cele de geometrie, iar un clic pe un rând arată imobilul pe
+hartă.
 
 **Verificare Topologică.** Fiecare tip de problemă, de la suprapuneri și goluri la puncte
 neracordate și construcții ieșite din imobil, apare într-un layer colorat după tip, iar
@@ -56,7 +59,7 @@ Toolbox.
 
 | Instrument | Ce face |
 |---|---|
-| Conversie CGXML | Citește fișierele `.cgxml` dintr-un folder și din subfolderele lui, dintr-o arhivă ZIP sau alese unul câte unul și scrie un layer de imobile și unul de construcții, ca GeoPackage, Shapefile, DXF cu etichete sau Excel. Alegeți ce coloane se scriu, în ce ordine și cu ce nume de câmp, astfel încât layerele să aibă structura folosită în firma dumneavoastră. În Excel, capul de tabel are denumirea coloanei. |
+| Conversie CGXML | Citește fișierele `.cgxml` dintr-un folder și din subfolderele lui, dintr-o arhivă ZIP sau alese unul câte unul și scrie un layer de imobile și unul de construcții, sau câte unul pentru fiecare destinație, ca GeoPackage, Shapefile, DXF cu etichete sau Excel. Alegeți ce coloane se scriu, în ce ordine și cu ce nume de câmp, astfel încât layerele să aibă structura folosită în firma dumneavoastră. În Excel, capul de tabel are denumirea coloanei. Conversia verifică și geometria: contururile invalide, suprapunerile și construcțiile ieșite din imobil. După conversie, panoul Imobile CGXML listează imobilele și problemele, iar un clic arată imobilul pe hartă. |
 | Raport Intravilan / Extravilan | Calculează pentru fiecare imobil suprafața din intravilan și din extravilan și încadrarea lui, cu un layer clasificat și un raport Excel cu o foaie pentru toate imobilele, câte o foaie pentru fiecare încadrare, statistici și proprietari neidentificați. Poligoanele de intravilan care se suprapun se numără o singură dată. |
 | Diminuare Suprafețe | Reduce proporțional suprafețele din acte ale unei liste de parcele (Excel sau CSV), astfel încât suma lor să fie egală cu suprafața măsurată a conturului. Suprafețele nu se majorează: când conturul este mai mare decât suma din acte, rămân cele din acte, iar rezultatul arată cu cât depășește conturul suma lor. Parcelele care au CF/IE își păstrează suprafața; o celulă CF/IE necompletată sau cu 0, NU, NO, FALSE, FĂRĂ, LIPSĂ, NU ARE, N/A, un semn de întrebare ori o liniuță înseamnă fără CF/IE. Rândurile de total și de subtotal și cele ascunse în Excel se lasă deoparte; o parcelă cu cuvântul total în numele proprietarului sau într-o observație rămâne parcelă. |
 | Comparator | Compară două versiuni ale acelorași date și arată ce a apărut, ce a dispărut și ce s-a modificat, inclusiv limitele, pentru imobile și construcții. Versiunile sunt două layere potrivite după o coloană cheie, cu layerele lor de construcții potrivite după imobil și numărul construcției, sau două seturi de fișiere CGXML. |
@@ -255,21 +258,48 @@ Exporturile eTerra și livrările se citesc după aceleași reguli:
   folder nu se citește și se alege separat. O arhivă ZIP deteriorată sau blocată, un folder
   care nu poate fi citit, o cale care nu există și un fișier de alt fel sunt semnalate, iar
   celelalte surse se convertesc.
-- **Probleme.** În rezultat sunt semnalate: un fișier care nu poate fi citit; o valoare care
-  nu este număr într-un câmp numeric, de exemplu sectorul sau o suprafață, care rămâne
-  necompletată; o parcelă, o construcție sau un punct fără identificatorul imobilului din
-  fișier, citite ca ale lui; un contur a cărui suprafață diferă cu mai mult de 1 mp de
-  suprafața măsurată din fișier. Un imobil care apare în mai multe fișiere ale aceluiași UAT,
-  după ID sau, fără ID, după IE, este semnalat, pentru că poligonul lui apare de mai multe ori
-  în rezultat; același număr în două UAT-uri nu este o dublură. Un fișier care declară un tip
-  de document (DOCTYPE) nu se citește.
+- **Probleme.** În rezultat și în panoul Imobile CGXML sunt semnalate: un fișier care nu poate
+  fi citit; o valoare care nu este număr într-un câmp numeric, de exemplu sectorul sau o
+  suprafață, care rămâne necompletată; o parcelă, o construcție sau un punct fără
+  identificatorul imobilului din fișier, citite ca ale lui; un contur a cărui suprafață diferă
+  cu mai mult de 1 mp de suprafața măsurată din fișier. Un imobil care apare în mai multe
+  fișiere ale aceluiași UAT, după ID sau, fără ID, după IE, este semnalat, pentru că poligonul
+  lui apare de mai multe ori în rezultat; același număr în două UAT-uri nu este o dublură. Un
+  fișier care declară un tip de document (DOCTYPE) nu se citește.
+- **Geometrie.** Conversia verifică geometria după regulile Verificării Topologice: contururile
+  invalide sau din mai multe părți, imobilele care se suprapun, construcțiile care ies din
+  imobilul lor și construcțiile care se suprapun. Fiecare problemă apare în panou la imobilul
+  sau construcția la care se referă, iar un clic pe ea arată pe hartă suprafața comună sau
+  punctul. Golurile dintre imobile și punctele neracordate le găsește Verificare Topologică.
+- **Construcții pe destinații.** Construcțiile se pot scrie într-un singur layer sau câte un
+  layer pentru fiecare destinație, numit și colorat după ea: *CL - Construcții de locuințe*
+  albastru, *CA - Construcții anexă* maro, *CIE - Construcții industriale și edilitare* verde,
+  *CAS - Construcții administrative și social-culturale* turcoaz, iar celelalte coduri și
+  *Construcții fără destinație* violet. În proiect, layerele destinațiilor stau într-un grup al
+  lor. Excel păstrează construcțiile într-o singură foaie.
 - **Înregistrări fără geometrie.** Înregistrările fără coordonate în fișier, cele ale căror
   puncte nu închid o suprafață și cele cu o coordonată care nu este număr sau este în afara
   României nu apar pe hartă. Numărul lor, pe fiecare motiv, apare în rezultat, iar formatul
   Excel le cuprinde.
+- **Layere DXF.** Contururile imobilelor sunt pe un layer magenta, iar ale construcțiilor pe
+  unul albastru deschis, aceleași culori ca în QGIS; fiecare contur ia culoarea layerului său.
+  Layerele poartă numele alese în fereastră, cu majuscule și fără diacritice, implicit IMOBILE
+  și CONSTRUCTII, iar etichetele sunt pe layere cu același nume precedat de TEXT_. Construcțiile
+  scrise pe destinații sunt pe layere numite după destinație, fără diacritice, de exemplu
+  *CL - Constructii de locuinte*, în culoarea ei.
 - **Etichete DXF.** Eticheta unui imobil se pune în partea lui neacoperită de construcții,
   astfel încât să nu stea peste etichetele acestora. Textul are cel mult 2,5 m înălțime la
   imobile și cel mult 1,5 m la construcții.
+- **Panoul Imobile CGXML.** După fiecare conversie, lângă hartă se deschide un panou cu
+  imobilele și problemele găsite. Un clic pe un imobil îl arată pe hartă, cu problemele lui
+  sub listă; un clic pe o problemă arată imobilul, construcția sau punctul la care se referă.
+  La o construcție care iese din imobil, cercul marchează colțul ei cel mai depărtat de
+  imobil, la care se referă distanța din textul problemei. Căutarea găsește un imobil după
+  ID, IE, tarla (`T12`), sector (`S3`), parcelă, proprietar, și fără diacritice, sau după
+  numele fișierului. Un clic dreapta pe hartă, pe un imobil al conversiei, îl arată în panou.
+  Panoul arată ultima conversie și se golește când deschideți alt proiect. Închis, se
+  redeschide din *Vector > CADex > Panoul Imobile CGXML* sau cu butonul
+  *Arată panoul Imobile CGXML* din fereastra conversiei.
 
 ### Verificarea topologică
 
@@ -364,7 +394,10 @@ with no extra packages.
 
 **Conversie CGXML.** You pick the folder with the delivery, and the imobile and buildings
 appear on the map, styled and labelled, with the columns and field names you chose. The same
-result can also be written as Shapefile, DXF or Excel.
+result can also be written as Shapefile, DXF or Excel, with the buildings in one layer or in
+one for each use (destinație). Beside the map, the Imobile CGXML panel lists the imobile and
+the conversion's problems, geometry included, and clicking a row shows the imobil on the
+map.
 
 **Verificare Topologică.** Every kind of problem, from overlaps and gaps to unsnapped
 points and buildings outside their imobil, is added to a layer styled by type, and the
@@ -397,7 +430,7 @@ Processing Toolbox.
 
 | Tool | What it does |
 |---|---|
-| Conversie CGXML | Reads the `.cgxml` files of a folder and its subfolders, a ZIP archive or a file selection and writes an imobile layer and a construcții layer as GeoPackage, Shapefile, DXF with labels, or Excel. You choose which columns are written, their order and their field names, so the layers match your own structure. Excel headers use the readable column names. |
+| Conversie CGXML | Reads the `.cgxml` files of a folder and its subfolders, a ZIP archive or a file selection and writes an imobile layer and a construcții layer, or one for each building use (destinație), as GeoPackage, Shapefile, DXF with labels, or Excel. You choose which columns are written, their order and their field names, so the layers match your own structure. Excel headers use the readable column names. The conversion also checks the geometry: invalid outlines, overlaps and buildings reaching out of their imobil. After a conversion, the Imobile CGXML panel lists the imobile and the problems, and a click shows the imobil on the map. |
 | Raport Intravilan / Extravilan | For every imobil, the area inside and outside the intravilan and its status (încadrare), as a classified layer and an Excel report with a sheet of all imobile, one sheet per status, statistics and unidentified owners. Overlapping intravilan polygons are counted once. |
 | Diminuare Suprafețe | Reduces the deed areas of a parcel list (Excel or CSV) proportionally, so that they add up to the measured contour area. Areas are never increased: when the contour is larger than the sum of the deed areas they stay as in the deeds, and the result shows by how much the contour exceeds their sum. Parcels with a CF/IE keep their area; a CF/IE cell left empty or holding 0, NU, NO, FALSE, FĂRĂ, LIPSĂ, NU ARE, N/A, a question mark or a dash means no CF/IE. Total and subtotal rows and rows hidden in Excel are left out; a parcel with the word total in its owner's name or in a remark stays a parcel. |
 | Comparator | Compares two versions of the same data and lists what was added, what was removed and what changed, boundary changes included, for imobile and buildings. The versions are two layers matched on a key column, with their building layers matched on imobil and building number, or two sets of CGXML files. |
@@ -591,20 +624,48 @@ eTerra exports and deliveries are read with the same rules:
   chosen separately. A damaged or locked ZIP archive, a folder that cannot be read, a path
   that does not exist and a file of another kind are reported, and the other sources are
   converted.
-- **Problems** are reported in the result: a file that cannot be read; a value that is not a
-  number in a numeric field, such as the sector or an area, which is left empty; a parcel, a
-  building or a point without the identifier of the file's imobil, read as belonging to it;
-  an outline whose area differs by more than 1 m² from the measured area in the file. An
-  imobil found in several files of the same UAT, by its ID or, without one, by its IE, is
-  reported, since its polygon appears more than once in the result; the same number in two
-  UATs is not a duplicate. A file that declares a document type (DOCTYPE) is not read.
+- **Problems** are reported in the result and in the Imobile CGXML panel: a file that cannot
+  be read; a value that is not a number in a numeric field, such as the sector or an area,
+  which is left empty; a parcel, a building or a point without the identifier of the file's
+  imobil, read as belonging to it; an outline whose area differs by more than 1 m² from the
+  measured area in the file. An imobil found in several files of the same UAT, by its ID or,
+  without one, by its IE, is reported, since its polygon appears more than once in the result;
+  the same number in two UATs is not a duplicate. A file that declares a document type
+  (DOCTYPE) is not read.
+- **Geometry.** The conversion checks the geometry by the rules of Verificare Topologică:
+  outlines that are invalid or in several parts, imobile that overlap, buildings reaching out
+  of their imobil and buildings that overlap. Each problem is listed in the panel on the
+  imobil or building it is about, and clicking it shows the overlapping area or the point on
+  the map. Gaps between imobile and unsnapped points are left to Verificare Topologică.
+- **Buildings by use.** The buildings can be written to one layer or to one layer for each
+  use (destinație), named and coloured after it: *CL - Construcții de locuințe* blue,
+  *CA - Construcții anexă* brown, *CIE - Construcții industriale și edilitare* green,
+  *CAS - Construcții administrative și social-culturale* teal, and the other codes and
+  *Construcții fără destinație* violet. In the project the layers of the uses are in a group
+  of their own. Excel keeps the buildings in one sheet.
 - **Records without geometry.** Records without coordinates in their file, records whose
   points enclose no area and records with a coordinate that is not a number or lies outside
   Romania are not drawn. Their number, by reason, is shown in the result, and the Excel format
   includes them.
+- **DXF layers.** Imobile outlines are on a magenta layer and construcții outlines on a light
+  blue one, the colours they have in QGIS; each outline takes the colour of its layer. The
+  layers carry the names chosen in the window, in capitals without diacritics, IMOBILE and
+  CONSTRUCTII by default, and the labels are on layers with the same name preceded by TEXT_.
+  Buildings written by use are on layers named after the use, without diacritics, for example
+  *CL - Constructii de locuinte*, in its colour.
 - **DXF labels.** The label of an imobil is placed where none of its construcții stand, so
   that it does not lie on their labels. Text is at most 2.5 m high for imobile and at most
   1.5 m for construcții.
+- **The Imobile CGXML panel.** After each conversion, a panel beside the map lists the
+  imobile and the problems found. Clicking an imobil shows it on the map, with its problems
+  under the list; clicking a problem shows the imobil, construcție or point it is about. For a
+  construcție reaching out of its imobil, the circle marks its corner farthest from the
+  imobil, the corner the distance in the problem refers to. The search finds an imobil by ID,
+  IE, tarla (`T12`), sector (`S3`), parcel, owner, with or without diacritics, or file name.
+  Right-clicking an imobil of the conversion on the map shows it in the panel. The panel shows
+  the last conversion and is emptied when another project is opened. Once closed, it can be
+  reopened from *Vector > CADex > Panoul Imobile CGXML* or from the
+  *Arată panoul Imobile CGXML* button of the conversion window.
 
 ### Topology check
 

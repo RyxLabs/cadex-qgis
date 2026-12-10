@@ -386,15 +386,16 @@ class CompareDialog(BaseDialog):
 
     @staticmethod
     def _converted_buildings(layer):
-        """The construcții layer converted together with an imobile layer, else None."""
+        """The construcții layer converted together with an imobile layer, else None. A
+        conversion with a layer for each destinație has several, and none of them holds all
+        the construcții, so none is taken."""
         batch = roles.batch_of(layer) if layer is not None else ""
         if not batch:
             return None
-        for other in QgsProject.instance().mapLayers().values():
-            if (other is not layer and roles.batch_of(other) == batch
-                    and roles.column_of(other, "nr_constr")):
-                return other
-        return None
+        found = [other for other in QgsProject.instance().mapLayers().values()
+                 if other is not layer and roles.batch_of(other) == batch
+                 and roles.column_of(other, "nr_constr")]
+        return found[0] if len(found) == 1 else None
 
     def _preselect_buildings(self):
         """Take the construcții layers converted with the chosen imobile layers. Until the

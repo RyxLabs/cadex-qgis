@@ -21,6 +21,7 @@ import re
 # refuses any DOCTYPE, so no entity declared in a file can expand
 import xml.etree.ElementTree as ET  # nosec B405
 from collections import defaultdict
+from typing import Optional, Tuple
 
 from . import codes, fmt
 
@@ -82,6 +83,43 @@ class CgxmlError(Exception):
     """An unreadable CGXML file. The message, in Romanian, is shown to the user."""
 
 
+# what a Remark is about
+UNLINKED = "unlinked"           # elements that name no imobil of their file
+NOT_A_NUMBER = "number"         # a value of a numeric field that is not a number
+UNBUILT = "unbuilt"             # points from which no geometry was built
+AREA = "area"                   # an outline whose area is not the measured area of its file
+DUPLICATE = "duplicate"         # an imobil that is in several files (cgxml_export.read_all)
+# found by cgxml_geometry
+INVALID = "invalid"             # an outline GEOS finds invalid, or one in several parts
+OVERLAP = "overlap"             # imobile that overlap
+OUTSIDE = "outside"             # a construcție not inside its imobil
+BUILDING_OVERLAP = "building_overlap"   # construcții that overlap
+
+
+class Remark(str):
+    """A warning about a file: a str, the Romanian sentence shown to the user, that also
+    carries what the sentence is about. kind is one of the constants above; target is
+    ("L", LANDID) for an imobil, ("B", BUILDINGID) for a construcție and None for the whole
+    file; point is the (x, y) of the place in Stereo 70, None when there is no single place;
+    shape is the QgsGeometry of the area it is about, such as the overlap of two outlines,
+    None without one. error is True for a problem that eTerra refuses in a delivery."""
+
+    kind: str
+    target: Optional[Tuple[str, str]]
+    point: Optional[Tuple[float, float]]
+    shape: object
+    error: bool
+
+    def __new__(cls, text, kind, target=None, point=None, shape=None, error=False):
+        remark = super().__new__(cls, text)
+        remark.kind = kind
+        remark.target = target
+        remark.point = point
+        remark.shape = shape
+        remark.error = error
+        return remark
+
+
 def _natural_key(text):
     # isdecimal, as \d: isdigit also accepts "²", which int() refuses
     return [int(p) if p.isdecimal() else p.lower()
@@ -120,16 +158,17 @@ def _int(value: str):
     return number if -_INT_LIMIT <= number < _INT_LIMIT else None
 
 
-def _number(value: str, parse, name, warnings):
+def _number(value: str, parse, name, warnings, target):
     """The number in value, read by parse (_int or _float); None when value is empty or not a
-    number. A value that is not a number adds a warning such as "sector nenumeric '12A'", or
-    "ID prea lung '...'" for a whole number too large for a 64-bit field. name is (the
-    field's noun, the form of "nenumeric" that agrees with it)."""
+    number. A value that is not a number adds a warning about target such as "sector
+    nenumeric '12A'", or "ID prea lung '...'" for a whole number too large for a 64-bit
+    field. name is (the field's noun, the form of "nenumeric" that agrees with it)."""
     number = parse(value)
     if value and number is None:
         noun, not_a_number = name
         too_long = parse is _int and _WHOLE.fullmatch(value)
-        warnings.append(f"{noun} {'prea lung' if too_long else not_a_number} '{value}'")
+        warnings.append(Remark(f"{noun} {'prea lung' if too_long else not_a_number} '{value}'",
+                               NOT_A_NUMBER, target))
     return number
 
 
@@ -292,18 +331,19 @@ def organize_rings(rings):
     return [parts[i] for i in sorted(parts)]
 
 
-def _check_area(record, whose, warnings):
-    """Add a warning when the record's outline does not have the measured area its file
-    declares. A record without geometry or without a declared area, which a file also writes
-    as 0, is not compared. whose is "imobilului" or "construcției C1"."""
+def _check_area(record, whose, warnings, target):
+    """Add a warning about target when the record's outline does not have the measured area
+    its file declares. A record without geometry or without a declared area, which a file
+    also writes as 0, is not compared. whose is "imobilului" or "construcției C1"."""
     declared = record["sup_mas"]
     if not record["rings"] or not declared or declared < 0:
         return
     built = sum(abs(_ring_area(part[0])) - sum(abs(_ring_area(hole)) for hole in part[1:])
                 for part in record["rings"])
     if abs(built - declared) > AREA_TOLERANCE:
-        warnings.append(f"suprafața {whose} calculată din coordonate este {fmt.area(built)}, "
-                        f"iar cea măsurată din fișier este {fmt.area(declared)}")
+        warnings.append(Remark(
+            f"suprafața {whose} calculată din coordonate este {fmt.area(built)}, "
+            f"iar cea măsurată din fișier este {fmt.area(declared)}", AREA, target))
 
 
 # --- reading ---
@@ -428,7 +468,8 @@ def parse_bytes(data: bytes, source: str = ""):
     for what, count in unlinked.items():
         nouns, kept, left_out = _UNLINKED[what]
         one, many = left_out if only_land is None or what == "building point" else kept
-        warnings.append(fmt.plural(count, one, many).format(fmt.count(count, *nouns)))
+        warnings.append(Remark(fmt.plural(count, one, many).format(fmt.count(count, *nouns)),
+                               UNLINKED))
 
     def has_points(kind, entity_id):
         key = (kind, entity_id)
@@ -436,14 +477,15 @@ def parse_bytes(data: bytes, source: str = ""):
 
     def rings_of(kind, entity_id):
         what, its = ("imobilului", "lui") if kind == "L" else ("construcției", "ei")
+        target = (kind, entity_id)
         for refused, reason in ((unreadable, "care nu sunt numere"),
                                 (outside, "în afara României")):
-            if (kind, entity_id) in refused:
-                warnings.append(
-                    f"punctul {refused[(kind, entity_id)]} are coordonate {reason}, deci "
-                    f"geometria {what} nu a fost construită")
+            if target in refused:
+                warnings.append(Remark(
+                    f"punctul {refused[target]} are coordonate {reason}, deci "
+                    f"geometria {what} nu a fost construită", UNBUILT, target))
                 return []
-        pts = points.get((kind, entity_id), [])
+        pts = points.get(target, [])
         ids = [point_id for point_id, _x, _y in pts]
         # without a distinct whole POINTID on every point, the order of the file
         if None not in ids and len(set(ids)) == len(ids):
@@ -451,15 +493,16 @@ def parse_bytes(data: bytes, source: str = ""):
         rings = split_rings([(x, y) for _id, x, y in pts])
         if len(rings) > MAX_RINGS:
             subject = "imobilul" if kind == "L" else "construcția"
-            warnings.append(
+            warnings.append(Remark(
                 f"{subject} are {fmt.count(len(rings), 'contur', 'contururi')}, peste limita "
-                f"de {fmt.number(MAX_RINGS, 0)}, deci geometria {its} nu a fost construită")
+                f"de {fmt.number(MAX_RINGS, 0)}, deci geometria {its} nu a fost construită",
+                UNBUILT, target))
             return []
         rings = organize_rings(rings)
         if pts and not rings:
             # too few points, or an outline that crosses itself so that its signed area is 0
-            warnings.append(f"punctele {what} nu închid o suprafață, deci geometria {its} "
-                            "nu a fost construită")
+            warnings.append(Remark(f"punctele {what} nu închid o suprafață, deci geometria "
+                                   f"{its} nu a fost construită", UNBUILT, target))
         return rings
 
     owners, others = _persons(by_tag)
@@ -475,14 +518,17 @@ def parse_bytes(data: bytes, source: str = ""):
             cadgenno = ""
         e2id = _text(land, "E2IDENTIFIER")
         tip_teren = land_class([_text(p, "INTRAVILAN") for p in land_parcels])
+        target = ("L", land_id)
 
-        land_id_num = _number(cadgenno, _int, ("ID", "nenumeric"), warnings)
-        ie_num = _number(e2id, _int, ("IE", "nenumeric"), warnings)
+        land_id_num = _number(cadgenno, _int, ("ID", "nenumeric"), warnings, target)
+        ie_num = _number(e2id, _int, ("IE", "nenumeric"), warnings, target)
 
         sirsup = _text(address, "SIRSUP")
         siruta_code = _text(address, "SIRUTA")
         record = {
             "fisier": source,
+            # the LANDID, which the remarks about the imobil name (Remark.target)
+            "_land": land_id,
             "id": land_id_num,
             "ie": ie_num,
             # as written, for pairing files: the numbers above lose leading zeros and letters
@@ -490,7 +536,7 @@ def parse_bytes(data: bytes, source: str = ""):
             "ie_text": e2id,
             "is_new": {"Da": True, "Nu": False}.get(_yes_no(_text(land, "ISNEW"))),
             "sector": _number(_text(land, "CADSECTOR"), _int, ("sector", "nenumeric"),
-                              warnings),
+                              warnings, target),
             "uat_siruta": sirsup,
             "loc_siruta": siruta_code,
             "adresa_parts": _address_parts(address),
@@ -503,9 +549,9 @@ def parse_bytes(data: bytes, source: str = ""):
             "nr_titlu": _unique_join(_text(p, "TITLENO") for p in land_parcels),
             "imprej": _yes_no(_text(land, "ENCLOSED")),
             "sup_mas": _number(_text(land, "MEASUREDAREA"), _float,
-                               ("suprafață măsurată", "nenumerică"), warnings),
+                               ("suprafață măsurată", "nenumerică"), warnings, target),
             "sup_acte": _number(_text(land, "PARCELLEGALAREA"), _float,
-                                ("suprafață din acte", "nenumerică"), warnings),
+                                ("suprafață din acte", "nenumerică"), warnings, target),
             "propr": _join_persons(owners.get(("L", land_id), [])),
             # "; " because a role can hold a comma: "(proprietate, C1)"
             "alte_pers": _join_persons(others.get(("L", land_id), []), "; "),
@@ -517,14 +563,17 @@ def parse_bytes(data: bytes, source: str = ""):
             "_has_points": has_points("L", land_id),
         }
         imobile.append(record)
-        _check_area(record, "imobilului", warnings)
+        _check_area(record, "imobilului", warnings, target)
 
         for building in sorted(buildings.get(land_id, []),
                                key=lambda b: _natural_key(_text(b, "BUILDNO"))):
             building_id = _text(building, "BUILDINGID")
             buildno = _text(building, "BUILDNO")
+            on_building = ("B", building_id)
             construction = {
                 "fisier": source,
+                "_land": land_id,
+                "_building": building_id,
                 "id": land_id_num,
                 "ie_imobil": ie_num,
                 "sector": record["sector"],
@@ -533,12 +582,13 @@ def parse_bytes(data: bytes, source: str = ""):
                 "tip_teren": tip_teren,
                 "destinatie": _text(building, "BUILDINGDESTINATION"),
                 "etaje": _number(_text(building, "LEVELSNO"), _int,
-                                 ("număr de niveluri", "nenumeric"), warnings),
+                                 ("număr de niveluri", "nenumeric"), warnings, on_building),
                 "sup_mas": _number(_text(building, "MEASUREDAREA"), _float,
-                                   ("suprafață construită la sol", "nenumerică"), warnings),
+                                   ("suprafață construită la sol", "nenumerică"), warnings,
+                                   on_building),
                 "sup_tot": _number(_text(building, "TOTALAREA"), _float,
                                    ("suprafață construită desfășurată", "nenumerică"),
-                                   warnings),
+                                   warnings, on_building),
                 "are_acte": _yes_no(_text(building, "ISLEGAL")),
                 "propr": _join_persons(owners.get(("B", building_id), [])),
                 "alte_pers": _join_persons(others.get(("B", building_id), []), "; "),
@@ -548,7 +598,7 @@ def parse_bytes(data: bytes, source: str = ""):
             }
             constructii.append(construction)
             _check_area(construction, f"construcției {construction['nr_constr']}".strip(),
-                        warnings)
+                        warnings, on_building)
     return imobile, constructii, warnings
 
 

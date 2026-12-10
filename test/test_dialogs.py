@@ -1501,7 +1501,10 @@ class PluginTests(DialogTest):
         toolbar = self.iface.toolbars[0]
         self.assertEqual(len([a for a in toolbar.actions() if not a.isSeparator()]),
                          len([m for m in features.TOOLBAR if m]))
-        self.assertEqual(len(self.iface.vector_menu), len(features.MENU))
+        # the tools, and after Conversie CGXML the entry that shows its panel
+        menu = [action for _menu, action in self.iface.vector_menu]
+        self.assertEqual(len(menu), len(features.MENU) + 1)
+        self.assertIs(menu[menu.index(plugin.actions["convert_cgxml"]) + 1], plugin.panel_action)
         for action in plugin.actions.values():
             self.assertFalse(action.icon().isNull(), action.text())
             self.assertIn("<b>", action.toolTip())

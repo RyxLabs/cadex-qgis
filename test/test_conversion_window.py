@@ -70,9 +70,9 @@ class LongTextTests(unittest.TestCase):
         self.assertFalse(warning)
 
 
-class RerunTests(unittest.TestCase):
-    """A run onto files open in the project removes their layers first. When the run does
-    not replace the files, the layers come back as they were."""
+class WindowTest(unittest.TestCase):
+    """A window set to convert two imobile, each with a construcție, into a folder of its
+    own."""
 
     def setUp(self):
         settings_service.reset_all()
@@ -128,6 +128,33 @@ class RerunTests(unittest.TestCase):
                          os.path.basename(layer.source().split("|")[0]),
                          roles.column_of(layer, "id")))
         return rows
+
+    def placed(self):
+        """[(path of its group, layer name)] of the project's layers, top to bottom."""
+        rows = []
+        for node in self.project.layerTreeRoot().findLayers():
+            path, group = [], node.parent()
+            while group.parent() is not None:
+                path.insert(0, group.name())
+                group = group.parent()
+            rows.append(("/".join(path), node.layer().name()))
+        return rows
+
+    @staticmethod
+    def move(node, group, index=-1):
+        """Move a node of the layer tree into group, at index or last, as a drag does."""
+        group.insertChildNode(index, node.clone())
+        node.parent().removeChildNode(node)
+
+    def add_layer(self, name, group, index=-1):
+        layer = helpers.polygon_layer(name, [(helpers.square(500000, 400000, 10), [1])])
+        self.project.addMapLayer(layer, False)
+        group.insertLayer(index, layer)
+
+
+class RerunTests(WindowTest):
+    """A run onto files open in the project removes their layers first. When the run does
+    not replace the files, the layers come back as they were."""
 
     def arranged(self, dialog):
         """The first result with a layer renamed, one hidden and another layer above them."""
@@ -190,8 +217,59 @@ class RerunTests(unittest.TestCase):
         self.arranged(dialog)
         ok, task = self.run_now(dialog)
         self.assertTrue(ok, task.error_msg)
-        self.assertEqual([row[1] for row in self.tree()],
-                         ["Imobile rezultat", "Construcții rezultat", "Limite"])
+        self.assertEqual(self.placed(), [("", "Limite"), ("rezultat", "Imobile rezultat"),
+                                         ("rezultat", "Construcții rezultat")])
+
+    def test_a_run_takes_the_place_of_the_layers_it_replaces_inside_the_groups_around_them(self):
+        dialog = self.window("gpkg")
+        ok, task = self.run_now(dialog)
+        self.assertTrue(ok, task.error_msg)
+        root = self.project.layerTreeRoot()
+        works = root.addGroup("Lucrări")
+        self.add_layer("Limite", works)
+        result = root.findGroup("rezultat")
+        result.setName("CGXML Sector 3")
+        result.setExpanded(False)
+        self.move(result, works.addGroup("Sector 3"))
+        ok, task = self.run_now(dialog)
+        self.assertTrue(ok, task.error_msg)
+        self.assertEqual([node.name() for node in root.children()], ["Lucrări"])
+        self.assertEqual(self.placed(), [
+            ("Lucrări", "Limite"),
+            ("Lucrări/Sector 3/CGXML Sector 3", "Imobile rezultat"),
+            ("Lucrări/Sector 3/CGXML Sector 3", "Construcții rezultat")])
+        self.assertFalse(root.findGroup("CGXML Sector 3").isExpanded())
+
+    def test_a_run_whose_layers_were_taken_out_of_their_group_puts_its_group_in_their_place(self):
+        dialog = self.window("gpkg")
+        ok, task = self.run_now(dialog)
+        self.assertTrue(ok, task.error_msg)
+        root = self.project.layerTreeRoot()
+        result = root.findGroup("rezultat")
+        self.add_layer("Limite", root, 0)
+        for node in result.children():
+            self.move(node, root)
+        root.removeChildNode(result)
+        self.add_layer("Drumuri", root)
+        ok, task = self.run_now(dialog)
+        self.assertTrue(ok, task.error_msg)
+        self.assertEqual([node.name() for node in root.children()],
+                         ["Limite", "rezultat", "Drumuri"])
+        self.assertEqual(self.placed(), [("", "Limite"), ("rezultat", "Imobile rezultat"),
+                                         ("rezultat", "Construcții rezultat"), ("", "Drumuri")])
+
+    def test_a_run_left_out_of_the_project_removes_the_group_it_empties_and_no_other(self):
+        dialog = self.window("gpkg")
+        ok, task = self.run_now(dialog)
+        self.assertTrue(ok, task.error_msg)
+        root = self.project.layerTreeRoot()
+        self.move(root.findGroup("rezultat"), root.addGroup("Lucrări"))
+        dialog.add_to_project.setChecked(False)
+        ok, task = self.run_now(dialog)
+        self.assertTrue(ok, task.error_msg)
+        self.assertEqual(self.placed(), [])
+        [works] = root.children()
+        self.assertEqual((works.name(), works.children()), ("Lucrări", []))
 
     def other_project(self, task=None):
         """Clear the project as File > New does and add one layer to it."""
@@ -258,6 +336,129 @@ class RerunTests(unittest.TestCase):
             dialog.dispose()
             tasks.wait_for([task], 10)
         self.assertEqual(after_move, [True])
+
+
+class DestinationWindowTests(WindowTest):
+    """The construcții as a layer for each destinație: chosen in the window, added to the
+    project in a group of their own, each in its color, and counted in the result."""
+
+    def setUp(self):
+        super().setUp()
+        synthetic.write(self.source, "3.cgxml", synthetic.Land(
+            rings=[synthetic.square(500150, 400000, 20)], cadgenno="3",
+            buildings=[synthetic.Building(1, [synthetic.square(500155, 400005, 5)],
+                                          destination="CA")]))
+
+    def window(self, fmt_key, split=True):
+        dialog = super().window(fmt_key)
+        dialog.split_combo.setCurrentIndex(dialog.split_combo.findData(
+            "uses" if split else "one"))
+        return dialog
+
+    def test_the_layers_of_the_destinations_are_a_group_in_their_colors(self):
+        dialog = self.window("gpkg")
+        shown = []
+        dialog.show_result = lambda headline, **kwargs: shown.append(kwargs)
+        ok, task = self.run_now(dialog)
+        self.assertTrue(ok, task.error_msg)
+        self.assertEqual([row[:2] for row in self.tree()], [
+            ("rezultat", "Imobile rezultat"),
+            ("Construcții", "CA - Construcții anexă rezultat"),
+            ("Construcții", "CL - Construcții de locuințe rezultat")])
+        colors = {layer.name(): layer.renderer().symbol().symbolLayer(0).strokeColor().name()
+                  for layer in self.project.mapLayers().values()}
+        self.assertEqual(colors["CA - Construcții anexă rezultat"], "#a55200")
+        self.assertEqual(colors["CL - Construcții de locuințe rezultat"], "#003fff")
+        for layer in self.project.mapLayers().values():
+            self.assertEqual(roles.column_of(layer, "id"), "id")
+        [result] = shown
+        self.assertIn("Construcțiile sunt în câte un layer pentru fiecare destinație: "
+                      "CA - Construcții anexă (1), CL - Construcții de locuințe (2).",
+                      result["notes"])
+
+    def test_a_run_of_destinations_asks_before_removing_the_one_layer_of_a_run_before(self):
+        ok, task = self.run_now(self.window("shp", split=False))
+        self.assertTrue(ok, task.error_msg)
+        dialog = self.window("shp")
+        asked = []
+        dialog.confirm = lambda title, question, *args, **kwargs: asked.append(question) or True
+        ok, task = self.run_now(dialog)
+        self.assertTrue(ok, task.error_msg)
+        self.assertTrue(any("rezultat_constructii.shp" in question for question in asked),
+                        asked)
+        out = os.path.join(self.tmp, "out")
+        self.assertFalse(os.path.exists(os.path.join(out, "rezultat_constructii.shp")))
+        self.assertEqual([row[1] for row in self.tree()], [
+            "Imobile rezultat", "CA - Construcții anexă rezultat",
+            "CL - Construcții de locuințe rezultat"])
+
+    def test_a_run_that_replaces_its_files_names_its_group_as_theirs_was_named(self):
+        dialog = self.window("gpkg")
+        for _run in range(2):
+            ok, task = self.run_now(dialog)
+            self.assertTrue(ok, task.error_msg)
+        self.assertEqual(
+            [node.name() for node in self.project.layerTreeRoot().children()], ["rezultat"])
+        self.assertEqual(self.placed(), [
+            ("rezultat", "Imobile rezultat"),
+            ("rezultat/Construcții", "CA - Construcții anexă rezultat"),
+            ("rezultat/Construcții", "CL - Construcții de locuințe rezultat")])
+
+    def test_a_group_that_holds_other_layers_too_takes_the_new_layers_before_them(self):
+        dialog = self.window("gpkg")
+        ok, task = self.run_now(dialog)
+        self.assertTrue(ok, task.error_msg)
+        self.add_layer("Limite", self.project.layerTreeRoot().findGroup("rezultat"))
+        ok, task = self.run_now(dialog)
+        self.assertTrue(ok, task.error_msg)
+        self.assertEqual(self.placed(), [
+            ("rezultat", "Imobile rezultat"),
+            ("rezultat/Construcții", "CA - Construcții anexă rezultat"),
+            ("rezultat/Construcții", "CL - Construcții de locuințe rezultat"),
+            ("rezultat", "Limite")])
+
+    def test_a_failed_run_puts_the_destinations_back_in_their_own_group(self):
+        ok, task = self.run_now(self.window("gpkg"))
+        self.assertTrue(ok, task.error_msg)
+        other = self.window("gpkg")
+        other.base_edit.setText("alta")
+        ok, task = self.run_now(other)
+        self.assertTrue(ok, task.error_msg)
+        before = self.placed()
+        refused = OSError(28, "No space left on device")
+        with mock.patch.object(cgxml_export, "write_vector", side_effect=refused):
+            ok, _task = self.run_now(self.window("gpkg"))
+        self.assertFalse(ok)
+        self.assertEqual(self.placed(), before)
+
+    def test_the_window_names_the_files_of_the_destinations_before_the_run(self):
+        dialog = self.window("shp")
+        self.assertEqual(dialog.targets_label.text(), (
+            "Se vor crea rezultat_imobile.shp și câte un fișier pentru fiecare destinație a "
+            "construcțiilor, de exemplu rezultat_cl_constructii_de_locuinte.shp."))
+        self.assertFalse(dialog.split_legend.isHidden())
+        self.assertIn("CL - Construcții de locuințe", dialog.split_legend.text())
+
+    def test_excel_has_no_layers_of_destinations_and_a_drawing_no_name_for_them(self):
+        dialog = self.window("xlsx")
+        self.assertFalse(dialog.split_combo.isEnabled())
+        self.assertTrue(dialog.split_legend.isHidden())
+        dialog.format_combo.setCurrentIndex(dialog.format_combo.findData("dxf"))
+        self.assertTrue(dialog.split_combo.isEnabled())
+        self.assertFalse(dialog.name_constructii.isEnabled())
+        dialog.split_combo.setCurrentIndex(dialog.split_combo.findData("one"))
+        self.assertTrue(dialog.name_constructii.isEnabled())
+
+    def test_an_imobile_layer_named_as_a_destination_is_refused(self):
+        dialog = self.window("gpkg")
+        warned = []
+        dialog.warn = lambda message, widget=None: warned.append((message, widget))
+        dialog.name_imobile.setText("CL Construcții de locuințe")
+        dialog.start_task = lambda task, message="": self.fail("the run started")
+        dialog._run()
+        [(message, widget)] = warned
+        self.assertIs(widget, dialog.name_imobile)
+        self.assertIn("CL - Construcții de locuințe", message)
 
 
 def tearDownModule():

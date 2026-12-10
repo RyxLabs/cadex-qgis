@@ -17,6 +17,14 @@ ACCENT = "#0052D8"
 ACCENT_MARK = "#0971E5"
 ACCENT_CYAN = "#2CC8FD"
 ON_ACCENT = "#FFFFFF"
+# text that reports an error or a warning: at least 4.5:1 on the light window and on white,
+# and on the dark window
+ERROR_LIGHT = "#C62828"
+ERROR_DARK = "#EF9A9A"
+WARNING_LIGHT = "#9A5800"
+WARNING_DARK = "#FFB74D"
+# the disk of the error mark, 3:1 on both windows, with a white sign on it
+ERROR_MARK = "#E04848"
 
 
 @dataclass(frozen=True)
@@ -31,6 +39,8 @@ class Tokens:
     border: str
     hairline: str
     text: str
+    error: str
+    warning: str
 
 
 def _mix(first: QColor, second: QColor, share: float) -> str:
@@ -58,6 +68,8 @@ def tokens() -> Tokens:
         border=_mix(window, text, 0.2),
         hairline=_mix(window, text, 0.16),
         text=text.name(),
+        error=ERROR_DARK if dark else ERROR_LIGHT,
+        warning=WARNING_DARK if dark else WARNING_LIGHT,
     )
 
 

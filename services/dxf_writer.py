@@ -4,6 +4,7 @@
 """DXF output of Conversie CGXML: a closed polyline per ring and labels inside each polygon.
 write() goes through GDAL's DXF driver."""
 
+import colorsys
 import heapq
 import math
 import os
@@ -194,6 +195,38 @@ def label_layout(lines, rings, obstacles=(), max_height=MAX_TEXT_HEIGHT):
     return x, y, height, angle
 
 
+_NAMED_COLORS = {1: (255, 0, 0), 2: (255, 255, 0), 3: (0, 255, 0), 4: (0, 255, 255),
+                 5: (0, 0, 255), 6: (255, 0, 255), 7: (255, 255, 255), 8: (128, 128, 128),
+                 9: (192, 192, 192)}
+
+
+def _index_rgb(index) -> tuple:
+    """(r, g, b) of an AutoCAD Color Index: 1 to 9 named; 10 to 249 in 24 hues 15 degrees
+    apart, each in five brightnesses, fully and half saturated; 250 to 255 greys."""
+    if index in _NAMED_COLORS:
+        return _NAMED_COLORS[index]
+    if index >= 250:
+        grey = (51, 91, 132, 173, 214, 255)[index - 250]
+        return grey, grey, grey
+    hue = (index // 10 - 1) * 15 / 360.0
+    value = (255, 204, 153, 127, 76)[index % 10 // 2]
+    saturation = 0.5 if index % 2 else 1.0
+    return tuple(int(value * c) for c in colorsys.hsv_to_rgb(hue, saturation, 1.0))
+
+
+_INDEX_COLORS = [(index, _index_rgb(index)) for index in range(1, 256)]
+
+
+def color_index(rgb: str) -> int:
+    """The AutoCAD Color Index of "#rrggbb" as AutoCAD sets it beside a true color: the nearest
+    color, the lowest index of equally near ones. A program without true color shows it."""
+    value = int(rgb.lstrip("#"), 16)
+    wanted = (value >> 16, value >> 8 & 0xFF, value & 0xFF)
+    return min(_INDEX_COLORS,
+               key=lambda item: (sum((a - b) ** 2 for a, b in zip(item[1], wanted)),
+                                 item[0]))[0]
+
+
 def cad_layer_name(text: str) -> str:
     """ASCII upper case layer name without the characters DXF forbids."""
     from .roles import fold
@@ -230,78 +263,47 @@ def _label_style(text, height, angle) -> str:
     return f'LABEL(f:"{LABEL_FONT}",t:"{quoted}",s:{height:.4f}g,a:{angle:.4f},p:5)'
 
 
-def _pairs(path) -> list:
-    """The (group code, value) pairs of a DXF text file. Raises ValueError for a file that is
-    not a list of such pairs."""
-    with open(path, encoding="latin-1") as fp:
-        lines = fp.read().splitlines()
-    if len(lines) % 2:
-        raise ValueError(path)
-    return [(str(int(lines[i])), lines[i + 1]) for i in range(0, len(lines), 2)]
+def _pairs(text) -> list:
+    """The (group code, value) pairs of the text of a DXF, each code without its spaces."""
+    lines = text.split("\n")
+    return [(lines[i].strip(), lines[i + 1]) for i in range(0, len(lines) - 1, 2)]
 
 
-def header_template(layers, bounds):
-    """The text of GDAL's own DXF header with a LAYER record for each of layers, [(name,
-    color index, "#rrggbb" or None)], metres as the unit of the drawing and the opening view
-    on bounds, (min x, min y, max x, max y) or None. In a drawing with this header the
-    entities take the color of their layer. None when GDAL's header is not found or is not
-    laid out as expected."""
-    from osgeo import gdal
-    try:
-        header = _pairs(gdal.FindFile("gdal", "header.dxf"))
-        trailer = _pairs(gdal.FindFile("gdal", "trailer.dxf"))
-        used = {int(value, 16) for code, value in header + trailer if code in ("5", "105")}
-    except (OSError, TypeError, ValueError):
-        return None
+def _settings(pairs, colors, bounds) -> list:
+    """pairs, those of a drawing up to its entities, with the color of each layer named in
+    colors, {name: (color index, "#rrggbb" or None)}, the metre as the unit of the drawing and
+    the opening view on bounds, (min x, min y, max x, max y) or None."""
     result = []
-    table = record = None
-    # the first record of the LAYER table, layer 0, copied for each new layer
-    model = None
-    copying = added = False
-    handle = 0x1000
-    for index, (code, value) in enumerate(header):
+    table = record = name = None
+    for index, (code, value) in enumerate(pairs):
         if code == "0":
-            record = value
-            if value == "TABLE" and index + 1 < len(header):
-                table = header[index + 1][1]
-            copying = table == "LAYER" and value == "LAYER" and model is None
-            if copying:
-                model = []
-            if value == "ENDTAB":
-                if table == "LAYER" and model:
-                    for name, color, rgb in layers:
-                        while handle in used:
-                            handle += 1
-                        used.add(handle)
-                        result += _layer_record(model, f"{handle:X}", name, color, rgb)
-                    added = True
+            record, name = value, None
+            if value == "TABLE" and index + 1 < len(pairs):
+                table = pairs[index + 1][1]
+            elif value == "ENDTAB":
                 table = None
-        if copying:
-            model.append((code, value))
-        if table == "VPORT" and record == "VPORT" and bounds is not None:
+        elif table == "LAYER" and record == "LAYER" and code == "2":
+            name = value
+        elif table == "LAYER" and record == "LAYER" and code == "420" and name in colors:
+            # dropped: a layer with a true color gets it again after its index, below
+            continue
+        elif table == "LAYER" and record == "LAYER" and code == "62" and name in colors:
+            color, rgb = colors[name]
+            value = f"{color:6d}"
+            if rgb:
+                # true color; a CAD program that does not read it uses the index
+                result += [(code, value), ("420", str(int(rgb.lstrip("#"), 16)))]
+                continue
+        elif table == "VPORT" and record == "VPORT" and bounds is not None:
             min_x, min_y, max_x, max_y = bounds
             # the drawing opens on the data instead of the origin
             value = {"12": repr((min_x + max_x) / 2.0), "22": repr((min_y + max_y) / 2.0),
                      "40": repr(max(max_x - min_x, max_y - min_y, 1.0) * 1.05)}.get(code, value)
-        elif code == "70" and index and header[index - 1] == ("9", "$INSUNITS"):
+        elif code == "70" and index and pairs[index - 1] == ("9", "$INSUNITS"):
             # 6 is the metre
             value = "     6"
         result.append((code, value))
-    if not added:
-        return None
-    return "".join(f"{code:>3}\n{value}\n" for code, value in result)
-
-
-def _layer_record(model, handle, name, color, rgb) -> list:
-    """The pairs of a LAYER record like model, with its own handle, name, color index (group
-    62) and, with rgb, true color (group 420)."""
-    record = []
-    for code, value in model:
-        value = {"5": handle, "2": name, "62": f"{color:6d}"}.get(code, value)
-        record.append((code, value))
-        if code == "62" and rgb:
-            record.append(("420", str(int(rgb.lstrip("#"), 16))))
-    return record
+    return result
 
 
 def _bounds(groups):
@@ -332,7 +334,8 @@ def write(path, groups, stop=_never, progress=None) -> bool:
     """Write the DXF. groups: [(cad layer, (color index, "#rrggbb"), records, label_fn)], each
     record with its "rings" parts; label_fn(record) returns the label lines. A group may end
     with label options: {"obstacles": function of a record returning the polygons its label
-    keeps off, "max_height": the label's text height ceiling}. progress
+    must avoid, "max_height": the largest text height of its label}. The outlines of a group
+    take the color of their layer, and its labels go on the layer TEXT_<cad layer>. progress
     receives 0 to 1 while the records are drawn. Returns False, leaving no file at path, when
     stop() turns true. Raises OSError, with path as its file name, when the drawing cannot be
     written."""
@@ -341,80 +344,87 @@ def write(path, groups, stop=_never, progress=None) -> bool:
     # the operating system's own reason when the file cannot be created
     with open(path, "wb"):
         pass
-    # one definition per layer name: two groups given the same name share the layer
-    layers = {}
-    for layer, (color, rgb), *_rest in groups:
-        layers.setdefault(layer, (layer, color, rgb))
-    for layer in list(layers):
-        layers.setdefault(f"TEXT_{layer}", (f"TEXT_{layer}", 7, None))
-    layers = list(layers.values())
-    header_path = f"{path}.header"
+    # two groups given the same layer name share the layer, in the color of the first
+    colors = {}
+    for layer, color, *_rest in groups:
+        colors.setdefault(layer, color)
+    for layer in list(colors):
+        colors.setdefault(f"TEXT_{layer}", (7, None))
     complete = False
     try:
         with _exceptions(gdal, ogr):
-            source = None
-            header = header_template(layers, _bounds(groups))
-            if header is not None:
-                with open(header_path, "w", encoding="latin-1", newline="\n") as fp:
-                    fp.write(header)
-                source = _create(ogr, path, [f"HEADER={header_path}"])
-            # without the header's layers, each ring carries its color
-            colored = source is None
-            if source is None:
-                source = _create(ogr, path, [])
+            source = ogr.GetDriverByName("DXF").CreateDataSource(path)
             if source is None:
                 raise OSError(None, gdal.GetLastErrorMsg() or "DXF", path)
-            drawn = _draw(ogr, source, groups, colored, stop, progress)
-            # closing writes the file: GDAL joins the header, the entities and its trailer
+            drawn = _draw(ogr, source, groups, stop, progress)
+            # closing writes the file: GDAL joins its header, the entities and its trailer
             gdal.ErrorReset()
             source = None
             if gdal.GetLastErrorType() >= gdal.CE_Failure:
                 raise OSError(None, gdal.GetLastErrorMsg(), path)
             if drawn:
-                _count_before_flags(path)
+                _finish(path, colors, _bounds(groups))
             complete = drawn
     except RuntimeError as error:
         raise OSError(None, str(error), path) from error
     finally:
-        for leftover in (header_path, f"{path}.tmp") + (() if complete else (path,)):
+        for leftover in (f"{path}.tmp",) + (() if complete else (path,)):
             if os.path.exists(leftover):
                 os.remove(leftover)
     return complete
 
 
+# the entities section; what comes before it is the header and the tables of the drawing
+_ENTITIES = re.compile(rb"\n *0\r?\nSECTION\r?\n *2\r?\nENTITIES\r?\n")
 # GDAL writes the flags of an LWPOLYLINE (group 70) before its vertex count (group 90), and
 # AutoCAD reads the closed flag only after the count: it draws such a polyline open
 _FLAGS_THEN_COUNT = re.compile(
     rb"(\n *100\r?\nAcDbPolyline\r?\n)( *70\r?\n[^\r\n]*\r?\n)( *90\r?\n[^\r\n]*\r?\n)")
+# the text of an MTEXT: GDAL writes it in pieces of _TEXT_PIECE characters (group 3) and the
+# rest (group 1), each space as \~, a space that does not break the line. A CAD program
+# searching for "ID 1001" with an ordinary space does not find "ID\~1001".
+_MTEXT_TEXT = re.compile(rb"(?<=\n)((?:  3\n[^\n]*\n)*)  1\n([^\n]*)\n")
+_TEXT_PIECE = 250
+# an escaped backslash is a pair, matched first so that the tilde of "\\~" stays a tilde
+_SPACE_CODE = re.compile(rb"\\\\|\\~")
 
 
-def _count_before_flags(path):
-    """Put the vertex count of each polyline of the DXF at path before its flags."""
+def _finish(path, colors, bounds):
+    """Set in the DXF GDAL wrote at path what its writer leaves at their defaults: the color of
+    each layer named in colors, {name: (color index, "#rrggbb" or None)}, the metre as the
+    unit, the opening view on bounds, the vertex count of each polyline before its flags and
+    ordinary spaces in the labels."""
     with open(path, "rb") as fp:
         data = fp.read()
-    data, swapped = _FLAGS_THEN_COUNT.subn(rb"\1\3\2", data)
-    if swapped:
-        with open(path, "wb") as fp:
-            fp.write(data)
+    entities = _ENTITIES.search(data)
+    split = entities.start() + 1 if entities else 0
+    head = _settings(_pairs(data[:split].decode("latin-1")), colors, bounds)
+    body = _FLAGS_THEN_COUNT.sub(rb"\1\3\2", data[split:])
+    body = _MTEXT_TEXT.sub(_ordinary_spaces, body)
+    with open(path, "wb") as fp:
+        fp.write("".join(f"{code:>3}\n{value}\n" for code, value in head).encode("latin-1"))
+        fp.write(body)
 
 
-def _create(ogr, path, options):
-    """The data source of a new DXF at path; None when GDAL refuses it with these options."""
-    try:
-        return ogr.GetDriverByName("DXF").CreateDataSource(path, options=options)
-    except RuntimeError:
-        if not options:
-            raise
-        return None
+def _ordinary_spaces(match) -> bytes:
+    """The text groups of an _MTEXT_TEXT match with ordinary spaces, in pieces as GDAL writes
+    them."""
+    text = b"".join(re.findall(rb"  3\n([^\n]*)\n", match.group(1))) + match.group(2)
+    if b"\\~" not in text:
+        return match.group()
+    text = _SPACE_CODE.sub(lambda code: b" " if code.group() == b"\\~" else code.group(), text)
+    cut = (len(text) - 1) // _TEXT_PIECE * _TEXT_PIECE
+    pieces = [b"  3\n" + text[i:i + _TEXT_PIECE] + b"\n" for i in range(0, cut, _TEXT_PIECE)]
+    return b"".join(pieces) + b"  1\n" + text[cut:] + b"\n"
 
 
-def _draw(ogr, source, groups, colored, stop, progress) -> bool:
-    """Add the rings and labels of the groups to the data source; colored gives each ring its
-    own color. False when stop() turned true."""
+def _draw(ogr, source, groups, stop, progress) -> bool:
+    """Add the rings and labels of the groups to the data source. False when stop() turned
+    true."""
     layer = source.CreateLayer("entities")
     definition = layer.GetLayerDefn()
 
-    def add(name, geometry, style):
+    def add(name, geometry, style=None):
         feature = ogr.Feature(definition)
         feature.SetField("Layer", name)
         feature.SetGeometryDirectly(geometry)
@@ -425,12 +435,11 @@ def _draw(ogr, source, groups, colored, stop, progress) -> bool:
 
     total = max(sum(len(records) for _layer, _color, records, *_label in groups), 1)
     done = 0
-    for cad_layer, (_color, rgb), records, label_fn, *options in groups:
+    for cad_layer, _color, records, label_fn, *options in groups:
         options = options[0] if options else {}
         obstacles_of = options.get("obstacles")
         max_height = options.get("max_height", MAX_TEXT_HEIGHT)
         text_layer = f"TEXT_{cad_layer}"
-        pen = f"PEN(c:{rgb})" if colored else ""
         for record in records:
             if stop():
                 return False
@@ -447,7 +456,7 @@ def _draw(ogr, source, groups, colored, stop, progress) -> bool:
                     outline = ogr.Geometry(ogr.wkbLinearRing)
                     for x, y in ring:
                         outline.AddPoint_2D(x, y)
-                    add(cad_layer, outline, pen)
+                    add(cad_layer, outline)
             lines = [line for line in map(label_text, label_fn(record)) if line]
             if not lines:
                 continue

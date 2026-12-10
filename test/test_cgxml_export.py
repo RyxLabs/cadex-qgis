@@ -17,7 +17,9 @@ helpers.start_qgis(gui=False)
 
 from qgis.core import Qgis, QgsVectorLayer  # noqa: E402  # type: ignore
 
-from cadex.services import cgxml_columns, cgxml_export, xlsx  # noqa: E402
+from cadex.services import (  # noqa: E402
+    cgxml_columns, cgxml_export, cgxml_geometry, cgxml_inventory, cgxml_reader, cgxml_uses, xlsx,
+)
 
 NAMES = {"imobile": "Imobile", "constructii": "Construcții"}
 
@@ -37,13 +39,20 @@ class ConversionTest(unittest.TestCase):
     def tearDown(self):
         helpers.remove_folder(self.tmp)
 
-    def run_task(self, fmt, source=None, recursive=True, layout=None, labels=None):
+    def run_task(self, fmt, source=None, recursive=True, layout=None, labels=None, split=False):
         task = cgxml_export.ConversionTask(
             input_paths=source or self.src, recursive=recursive, output_dir=self.out,
             base_name="rezultat", fmt=fmt, layouts=layout or layouts(),
-            layer_names=NAMES, label_config=labels or {})
+            layer_names=NAMES, label_config=labels or {}, split=split)
         self.assertTrue(task.run(), task.error_msg)
         return task
+
+    def lands(self, *lands):
+        """A folder with the lands as 1.cgxml, 2.cgxml..."""
+        folder = os.path.join(self.tmp, "livrare")
+        for n, land in enumerate(lands, start=1):
+            synthetic.write(folder, f"{n}.cgxml", land)
+        return folder
 
     def layer(self, task, which):
         layer = QgsVectorLayer(task.outputs[which], which, "ogr")
@@ -271,9 +280,24 @@ def drawing(path, placed=False):
     return outlines, texts
 
 
+def raw_records(path):
+    """[(record type, [(group code, value)])] of a DXF read from its text, as a CAD program
+    reads it, in the order of the file; codes without their spaces, values as written."""
+    with open(path, encoding="latin-1") as fp:
+        lines = fp.read().split("\n")
+    records = []
+    for i in range(0, len(lines) - 1, 2):
+        code, value = lines[i].strip(), lines[i + 1]
+        if code == "0":
+            records.append((value, []))
+        elif records:
+            records[-1][1].append((code, value))
+    return records
+
+
 class DxfDrawingTests(unittest.TestCase):
     """The DXF drawing as a CAD program reads it: closed outlines on the layer of their kind,
-    labels as written, metres as the unit."""
+    in its color, labels as written, metres as the unit and the view on the outlines."""
 
     SQUARE = [(500000.0, 400000.0), (500040.0, 400000.0), (500040.0, 400040.0),
               (500000.0, 400040.0)]
@@ -390,16 +414,54 @@ class DxfDrawingTests(unittest.TestCase):
         outlines, texts = drawing(self.path)
         self.assertEqual((len(outlines), texts), (3, [("TEXT_IMOBILE", "ID 501")]))
 
-    def test_when_gdal_cannot_find_its_dxf_header_file_the_outlines_keep_their_color(self):
-        from unittest import mock
-        from osgeo import gdal
-        with mock.patch.object(gdal, "FindFile", lambda *args: None):
-            self.assertTrue(self.write())
-        outlines, texts = drawing(self.path)
-        self.assertEqual([(layer, len(points)) for layer, points, _color in outlines],
-                         [("IMOBILE", 5), ("IMOBILE", 5), ("CONSTRUCTII", 5)])
-        self.assertEqual(outlines[0][2], "#ff00ff")
-        self.assertEqual(texts, [("TEXT_IMOBILE", "ID 501")])
+    def test_each_kind_is_drawn_in_the_true_color_of_its_layer_with_an_index_beside_it(self):
+        self.assertTrue(self.write())
+        records = raw_records(self.path)
+        layers = {}
+        for kind, pairs in records:
+            if kind == "LAYER":
+                values = dict(pairs)
+                layers[values["2"]] = (values["62"].strip(), values.get("420"))
+        self.assertEqual(layers["IMOBILE"], ("6", str(0xFF00FF)))
+        self.assertEqual(layers["CONSTRUCTII"], ("4", str(0x00B8E6)))
+        self.assertEqual(layers["TEXT_IMOBILE"], ("7", None))
+        drawn = [pairs for kind, pairs in records if kind in ("LWPOLYLINE", "MTEXT")]
+        self.assertEqual(len(drawn), 4)
+        # an entity without a color of its own takes the color of its layer
+        for pairs in drawn:
+            self.assertFalse({"62", "420"} & {code for code, _value in pairs}, pairs)
+
+    def test_the_index_beside_a_true_color_is_the_one_autocad_sets_for_it(self):
+        from cadex.services import dxf_writer
+        # what AutoCAD 2026 sets on opening drawings whose layers have these true colors
+        autocad = {"#FF00FF": 6, "#00B8E6": 140, "#003FFF": 160, "#A55200": 34, "#7CA500": 64,
+                   "#00A5A5": 134, "#7C52A5": 205, "#FF0000": 1, "#FF7F7F": 11,
+                   "#696969": 251, "#828282": 8, "#BEBEBE": 9}
+        self.assertEqual({rgb: dxf_writer.color_index(rgb) for rgb in autocad}, autocad)
+
+    def test_the_drawing_opens_on_its_outlines(self):
+        self.assertTrue(self.write())
+        view = next(dict(pairs) for kind, pairs in raw_records(self.path)
+                    if kind == "VPORT" and dict(pairs).get("2", "").upper() == "*ACTIVE")
+        self.assertEqual((float(view["12"]), float(view["22"])), (500020.0, 400020.0))
+        self.assertGreaterEqual(float(view["40"]), 40.0)
+
+    def test_labels_hold_ordinary_spaces_so_a_cad_program_finds_a_label_by_its_text(self):
+        long = " ".join(["POPESCU ION"] * 40)
+        texts = ["ID 501", "D:\\a b\\~c", long]
+        self.assertTrue(self.write(texts))
+        written = []
+        for kind, pairs in raw_records(self.path):
+            if kind == "MTEXT":
+                pieces = [(code, value) for code, value in pairs if code in ("3", "1")]
+                # a long text comes in pieces of 250 characters, the rest last
+                self.assertTrue(all(len(value) == 250 for code, value in pieces[:-1]), pieces)
+                self.assertEqual(pieces[-1][0], "1")
+                written.append("".join(value for _code, value in pieces))
+        # the drawing writes a backslash as two, so the tilde after one stays a tilde
+        self.assertEqual(written, ["ID 501", "D:\\\\a b\\\\~c", long])
+        _outlines, read = drawing(self.path)
+        self.assertEqual(read, [("TEXT_IMOBILE", text) for text in texts])
 
     def test_layer_names_in_other_alphabets_give_a_drawing_with_ascii_layer_names(self):
         cgxml_export.write_dxf(
@@ -867,6 +929,270 @@ class SirutaConversionTests(ConversionTest):
         names = {r["uat"] for r in self.run_task("xlsx").imobile}
         self.assertNotEqual(names - {""}, set())
         self.assertEqual(siruta.problem(), "")
+
+
+class InventoryTests(ConversionTest):
+    """What a run gives the panel beside the map: every imobil with its outline, and the
+    problems, each tied to the imobil or construcție it is about."""
+
+    def test_every_format_gives_the_imobile_with_their_outlines(self):
+        for fmt in ("gpkg", "shp", "dxf", "xlsx"):
+            with self.subTest(fmt=fmt):
+                inventory = self.run_task(fmt).inventory
+                self.assertEqual((len(inventory.imobile), inventory.unread), (5, 6))
+                self.assertEqual(sum(1 for i in inventory.imobile if i.geometry is not None), 3)
+                livrare = next(i for i in inventory.imobile if i.id == "10188")
+                self.assertAlmostEqual(livrare.geometry.area(), 9900.0, places=3)
+                self.assertEqual(inventory.name, "rezultat")
+
+    def test_a_file_that_cannot_be_read_is_an_error_of_no_imobil(self):
+        problems = self.run_task("xlsx").inventory.problems
+        unread = [p for p in problems if p.kind == cgxml_inventory.UNREADABLE]
+        self.assertEqual(len(unread), 6)
+        self.assertEqual({(p.imobil, p.severity) for p in unread},
+                         {(None, cgxml_inventory.ERROR)})
+
+    def test_an_imobil_in_two_files_is_a_problem_of_each(self):
+        source = self.lands(*[synthetic.Land(rings=[synthetic.square(500000, 400000, 20)],
+                                             cadgenno="7")] * 2)
+        inventory = self.run_task("xlsx", source=source).inventory
+        found = [(p.imobil, p.element, p.text) for p in inventory.problems]
+        self.assertEqual(sorted(found), [(0, "Imobil", "ID 7 apare în 2 fișiere"),
+                                         (1, "Imobil", "ID 7 apare în 2 fișiere")])
+
+    def test_an_invalid_outline_names_the_point_where_it_crosses_itself(self):
+        crossed = [(500000, 400000), (500030, 400030), (500030, 400000), (500000, 400010)]
+        source = self.lands(synthetic.Land(rings=[crossed], cadgenno="7"))
+        [problem] = self.run_task("gpkg", source=source).inventory.problems
+        self.assertEqual((problem.kind, problem.imobil, problem.element),
+                         (cgxml_reader.INVALID, 0, "Imobil"))
+        self.assertAlmostEqual(problem.point[0], 500007.5, places=3)
+        self.assertAlmostEqual(problem.point[1], 400007.5, places=3)
+
+    def test_a_problem_of_a_construction_carries_the_outline_of_the_construction(self):
+        source = self.lands(synthetic.Land(
+            rings=[synthetic.square(500000, 400000, 20)], cadgenno="7",
+            buildings=[synthetic.Building(2, [synthetic.square(500005, 400005, 5)],
+                                          levels="P+1")]))
+        inventory = self.run_task("dxf", source=source).inventory
+        [problem] = inventory.problems
+        self.assertEqual((problem.imobil, problem.element, problem.text),
+                         (0, "C2", "număr de niveluri nenumeric 'P+1'"))
+        self.assertAlmostEqual(problem.geometry.area(), 25.0, places=3)
+        self.assertEqual(inventory.imobile[0].buildings, 1)
+
+    def test_a_run_whose_inventory_cannot_be_made_is_complete_and_says_why(self):
+        from unittest import mock
+        with mock.patch.object(cgxml_inventory, "build", side_effect=ValueError("probă")):
+            task = self.run_task("dxf")
+        self.assertTrue(os.path.isfile(task.outputs["file"]))
+        self.assertEqual((task.inventory, task.inventory_error), (None, "probă"))
+
+
+class GeometryCheckTests(ConversionTest):
+    """The geometry problems a conversion finds, as Verificare Topologică finds them, each tied
+    to the imobil or construcție it is about."""
+
+    def problems(self, *lands, fmt="xlsx"):
+        task = self.run_task(fmt, source=self.lands(*lands))
+        return task, [p for p in task.inventory.problems if p.kind in cgxml_geometry.KINDS]
+
+    def test_overlapping_imobile_are_an_error_of_each_with_the_ground_they_share(self):
+        task, found = self.problems(
+            synthetic.Land(rings=[synthetic.square(500000, 400000, 20)], cadgenno="1"),
+            synthetic.Land(rings=[synthetic.square(500015, 400000, 20)], cadgenno="2"))
+        self.assertEqual(sorted((p.imobil, p.kind, p.severity) for p in found),
+                         [(0, cgxml_reader.OVERLAP, cgxml_inventory.ERROR),
+                          (1, cgxml_reader.OVERLAP, cgxml_inventory.ERROR)])
+        for problem in found:
+            self.assertAlmostEqual(problem.geometry.area(), 100.0, places=3)
+            self.assertTrue(problem.text.startswith("imobilele 1 și 2 se suprapun pe 100"),
+                            problem.text)
+        self.assertEqual(cgxml_geometry.summary_note(task.geometry_counts),
+                         "Verificarea geometriei a găsit 1 suprapunere între imobile.")
+
+    def test_the_copies_of_an_imobil_in_two_files_do_not_overlap(self):
+        land = synthetic.Land(rings=[synthetic.square(500000, 400000, 20)], cadgenno="7")
+        task, found = self.problems(land, land)
+        self.assertEqual(found, [])
+        self.assertEqual(cgxml_geometry.summary_note(task.geometry_counts),
+                         "Verificarea geometriei nu a găsit probleme.")
+
+    def test_an_outline_in_two_parts_is_invalid_at_its_second_part(self):
+        _task, [problem] = self.problems(synthetic.Land(
+            rings=[synthetic.square(500000, 400000, 20), synthetic.square(500100, 400000, 20)],
+            cadgenno="7"))
+        self.assertEqual((problem.kind, problem.imobil, problem.element, problem.severity),
+                         (cgxml_reader.INVALID, 0, "Imobil", cgxml_inventory.ERROR))
+        self.assertEqual(problem.text, "geometria imobilului este invalidă: conturul are "
+                                       "2 părți separate")
+        self.assertTrue(500100 <= problem.point[0] <= 500120, problem.point)
+
+    def test_a_construction_reaching_out_of_its_imobil_is_shown_at_its_point_farthest_out(self):
+        reaching = [(500015, 400005), (500025, 400005), (500028, 400015), (500015, 400015)]
+        _task, [problem] = self.problems(synthetic.Land(
+            rings=[synthetic.square(500000, 400000, 20)], cadgenno="7",
+            buildings=[synthetic.Building(1, [reaching])]))
+        self.assertEqual((problem.kind, problem.imobil, problem.element),
+                         (cgxml_reader.OUTSIDE, 0, "C1"))
+        self.assertTrue(problem.text.startswith(
+            "un punct al construcției 7 C1 iese din imobilul 7 cu 800 cm"), problem.text)
+        self.assertEqual(problem.point, (500028, 400015))
+
+    def test_a_side_across_a_notch_of_the_imobil_is_shown_on_the_ground_outside(self):
+        notched = [(500000, 400000), (500020, 400000), (500020, 400020), (500012, 400020),
+                   (500012, 400015), (500008, 400015), (500008, 400020), (500000, 400020)]
+        _task, [problem] = self.problems(synthetic.Land(
+            rings=[notched], cadgenno="7",
+            buildings=[synthetic.Building(1, [synthetic.square(500005, 400010, 10)])]))
+        self.assertTrue(problem.text.startswith("o latură a construcției 7 C1 iese"),
+                        problem.text)
+        x, y = problem.point
+        self.assertTrue(500008 < x < 500012 and 400015 < y < 400020, problem.point)
+
+    def test_a_construction_mostly_on_another_imobil_is_outlined_without_a_point(self):
+        mostly_on_8 = synthetic.Building(1, [synthetic.square(500016, 400005, 10)])
+        _task, [problem] = self.problems(
+            synthetic.Land(rings=[synthetic.square(500000, 400000, 20)], cadgenno="7",
+                           buildings=[mostly_on_8]),
+            synthetic.Land(rings=[synthetic.square(500020, 400000, 20)], cadgenno="8"))
+        self.assertTrue(problem.text.startswith(
+            "construcția 7 C1 aparține imobilului 7, dar stă în cea mai mare parte pe "
+            "imobilul 8"), problem.text)
+        self.assertIsNone(problem.point)
+        self.assertAlmostEqual(problem.geometry.area(), 100.0, places=3)
+
+    def test_two_overlapping_constructions_of_one_imobil_are_one_problem(self):
+        _task, found = self.problems(synthetic.Land(
+            rings=[synthetic.square(500000, 400000, 40)], cadgenno="7",
+            buildings=[synthetic.Building(1, [synthetic.square(500005, 400005, 10)]),
+                       synthetic.Building(2, [synthetic.square(500010, 400005, 10)])]))
+        [problem] = found
+        self.assertEqual((problem.kind, problem.imobil), (cgxml_reader.BUILDING_OVERLAP, 0))
+        self.assertTrue(problem.text.startswith("construcțiile 7 C1 și 7 C2 se suprapun pe"),
+                        problem.text)
+        self.assertAlmostEqual(problem.geometry.area(), 50.0, places=3)
+
+    def test_a_run_whose_checks_fail_writes_its_outputs_and_says_why(self):
+        from unittest import mock
+        with mock.patch.object(cgxml_geometry, "check", side_effect=ValueError("probă")):
+            task = self.run_task("gpkg")
+        self.assertTrue(os.path.isfile(task.outputs["file"]))
+        self.assertEqual((task.geometry_counts, task.check_error), (None, "probă"))
+        self.assertIsNotNone(task.inventory)
+
+
+class DestinationLayerTests(ConversionTest):
+    """The construcții as one layer for each destinație: named after it, in its color, the
+    construcții without one last; Excel keeps one sheet."""
+
+    TITLES = ["CA - Construcții anexă", "CL - Construcții de locuințe",
+              "XYZ - Construcții cu altă destinație", "Construcții fără destinație"]
+
+    def source(self):
+        def building(number, destination, x, y):
+            return synthetic.Building(number, [synthetic.square(x, y, 5)],
+                                      destination=destination)
+        return self.lands(synthetic.Land(
+            rings=[synthetic.square(500000, 400000, 40)], cadgenno="7",
+            buildings=[building(1, "CL", 500002, 400002), building(2, "CA", 500010, 400002),
+                       building(3, "", 500020, 400002), building(4, "xyz", 500030, 400002),
+                       building(5, "CL", 500002, 400020)]))
+
+    def test_a_geopackage_has_a_table_for_each_destination(self):
+        task = self.run_task("gpkg", source=self.source(), split=True)
+        self.assertNotIn("constructii", task.outputs)
+        self.assertEqual([(use.title, count) for use, _uri, count in task.use_layers],
+                         list(zip(self.TITLES, (1, 2, 1, 1))))
+        for use, uri, count in task.use_layers:
+            self.assertTrue(uri.endswith(f"|layername={cgxml_export.table_name(use.title)}"))
+            layer = QgsVectorLayer(uri, use.title, "ogr")
+            self.assertEqual(layer.featureCount(), count, uri)
+        cl = QgsVectorLayer(task.use_layers[1][1], "cl", "ogr")
+        self.assertEqual(sorted(f["nr_constr"] for f in cl.getFeatures()), ["C1", "C5"])
+
+    def test_shapefiles_of_one_kind_replace_those_of_the_other(self):
+        def shapefiles():
+            return sorted(n for n in os.listdir(self.out) if n.endswith(".shp"))
+        source = self.source()
+        self.run_task("shp", source=source)
+        self.assertEqual(shapefiles(), ["rezultat_constructii.shp", "rezultat_imobile.shp"])
+        task = self.run_task("shp", source=source, split=True)
+        self.assertEqual(shapefiles(), [
+            "rezultat_ca_constructii_anexa.shp", "rezultat_cl_constructii_de_locuinte.shp",
+            "rezultat_constructii_fara_destinatie.shp", "rezultat_imobile.shp",
+            "rezultat_xyz_constructii_cu_alta_destinatie.shp"])
+        self.assertEqual([os.path.basename(uri) for _use, uri, _count in task.use_layers],
+                         ["rezultat_ca_constructii_anexa.shp",
+                          "rezultat_cl_constructii_de_locuinte.shp",
+                          "rezultat_xyz_constructii_cu_alta_destinatie.shp",
+                          "rezultat_constructii_fara_destinatie.shp"])
+        self.run_task("shp", source=source)
+        self.assertEqual(shapefiles(), ["rezultat_constructii.shp", "rezultat_imobile.shp"])
+        self.assertEqual([n for n in os.listdir(self.out) if "destinatie" in n], [])
+
+    def test_a_drawing_puts_each_destination_on_its_layer_in_its_color(self):
+        task = self.run_task("dxf", source=self.source(), split=True,
+                             labels={"constructii": [{"key": "nr_constr", "on": True}]})
+        records = raw_records(task.outputs["file"])
+        colors = {}
+        for kind, pairs in records:
+            if kind == "LAYER":
+                values = dict(pairs)
+                colors[values["2"]] = (int(values["62"]), values.get("420"))
+        self.assertEqual(colors["CL - Constructii de locuinte"], (160, str(0x003FFF)))
+        self.assertEqual(colors["CA - Constructii anexa"], (34, str(0xA55200)))
+        self.assertEqual(colors["XYZ - Constructii cu alta destinatie"], (205, str(0x7C52A5)))
+        self.assertEqual(colors["Constructii fara destinatie"], (205, str(0x7C52A5)))
+        self.assertEqual(colors["IMOBILE"], (6, str(0xFF00FF)))
+        outlines, texts = drawing(task.outputs["file"])
+        self.assertEqual(sorted(layer for layer, _points, _color in outlines), sorted([
+            "IMOBILE", "CA - Constructii anexa", "CL - Constructii de locuinte",
+            "CL - Constructii de locuinte", "Constructii fara destinatie",
+            "XYZ - Constructii cu alta destinatie"]))
+        self.assertIn(("TEXT_CL - Constructii de locuinte", "C5"), texts)
+        self.assertEqual([(use.code, count) for use, _uri, count in task.use_layers],
+                         [("CA", 1), ("CL", 2), ("XYZ", 1), ("FARA_DESTINATIE", 1)])
+
+    def test_excel_keeps_the_constructions_in_one_sheet(self):
+        task = self.run_task("xlsx", source=self.source(), split=True)
+        self.assertEqual(task.use_layers, [])
+        _names, rows = xlsx.read_rows(task.outputs["file"], "Construcții")
+        self.assertEqual(len(rows) - 1, 5)
+
+
+class DestinationNameTests(unittest.TestCase):
+    """How a destinație names its layer and its files."""
+
+    def test_a_code_is_named_in_capitals_without_diacritics_and_cut_to_twenty(self):
+        self.assertEqual(cgxml_uses.code_of(" cl "), "CL")
+        self.assertEqual(cgxml_uses.code_of("Locuință/garaj"), "LOCUINTA_GARAJ")
+        self.assertEqual(cgxml_uses.code_of("A" * 30), "A" * 20)
+        self.assertEqual(cgxml_uses.code_of(""), cgxml_uses.NONE)
+        self.assertEqual(cgxml_uses.code_of(None), cgxml_uses.NONE)
+
+    def test_the_constructions_without_a_destination_come_last(self):
+        records = [{"destinatie": d} for d in ("", "CL", "NEDETERMINAT", "cl", "CA", "ZZ")]
+        self.assertEqual([(use.title, len(group)) for use, group in cgxml_uses.split(records)], [
+            ("CA - Construcții anexă", 1), ("CL - Construcții de locuințe", 2),
+            ("NEDETERMINAT - Construcții cu destinație nedeterminată", 1),
+            ("ZZ - Construcții cu altă destinație", 1), ("Construcții fără destinație", 1)])
+
+    def test_the_shapefiles_of_a_run_are_told_from_those_of_another(self):
+        folder = tempfile.mkdtemp(prefix="cadex_uses_")
+        self.addCleanup(helpers.remove_folder, folder)
+        names = ("rezultat_cl_constructii_de_locuinte.shp",
+                 "rezultat_constructii_fara_destinatie.shp",
+                 "rezultat_ab_1_constructii_cu_alta_destinatie.shp",
+                 "alt_cl_constructii_de_locuinte.shp", "rezultat_imobile.shp",
+                 "rezultat_cl_constructii_de_locuinte.dbf")
+        for name in names:
+            open(os.path.join(folder, name), "w").close()
+        self.assertEqual([os.path.basename(p) for p in cgxml_uses.shapefiles(folder, "rezultat")],
+                         ["rezultat_ab_1_constructii_cu_alta_destinatie.shp",
+                          "rezultat_cl_constructii_de_locuinte.shp",
+                          "rezultat_constructii_fara_destinatie.shp"])
+        self.assertEqual(cgxml_uses.shapefiles(os.path.join(folder, "lipsa"), "rezultat"), [])
 
 
 def tearDownModule():

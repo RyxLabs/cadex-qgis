@@ -227,6 +227,18 @@ class IconTests(unittest.TestCase):
                        (theme.ON_ACCENT, theme.ACCENT)):
             self.assertGreaterEqual(icon_tokens.contrast(fg, bg), 4.5, (fg, bg))
 
+    @unittest.skipUnless(importlib.util.find_spec("qgis"), "dialogs/theme.py imports qgis")
+    def test_error_and_warning_colors_contrast(self):
+        # problem counts in a list, on the window and on white rows, and the error mark
+        from cadex.dialogs import theme
+        for fg in (theme.ERROR_LIGHT, theme.WARNING_LIGHT):
+            for bg in (icon_tokens.BG_DEFAULT, "#FFFFFF"):
+                self.assertGreaterEqual(icon_tokens.contrast(fg, bg), 4.5, (fg, bg))
+        for fg in (theme.ERROR_DARK, theme.WARNING_DARK):
+            self.assertGreaterEqual(icon_tokens.contrast(fg, icon_tokens.BG_NIGHT), 4.5, fg)
+        for bg in (icon_tokens.BG_DEFAULT, icon_tokens.BG_NIGHT, "#FFFFFF"):
+            self.assertGreaterEqual(icon_tokens.contrast(theme.ERROR_MARK, bg), 3.0, bg)
+
     def test_brand_mark_renders_in_qt(self):
         # QtSvg draws CSS rgba() and style="fill: url()" as solid black
         mark = read(os.path.join(ROOT, "icons", "cadex.svg"))

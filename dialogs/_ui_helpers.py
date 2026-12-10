@@ -199,34 +199,50 @@ def withhold(calls):
     return previous
 
 
-def add_layers(layers, group_title=None, report=True) -> list:
+def add_layers(layers, group_title=None, report=True, nested=None, group=None,
+               index=0) -> list:
     """Add a run's result layers to the project, two or more in a new group at the top, and
-    return the layers added. report=False for layers that are input data for the other tools,
-    such as converted CGXML. Under withhold(), for a run whose project was closed meanwhile,
-    the layers are recorded there and none is added."""
+    return the layers added. group, a group of the layer tree, puts them at index in that
+    group instead, in a new group when there is a group_title. nested, (title, layers), puts
+    those layers after the others, in a group of that title inside the run's group.
+    report=False for layers that are input data for the other tools, such as converted CGXML.
+    Under withhold(), for a run whose project was closed meanwhile, the layers are recorded
+    there and none is added."""
     project = QgsProject.instance()
     layers = [layer for layer in layers if layer is not None]
+    inner_title, inner = nested if nested else ("", [])
+    inner = [layer for layer in inner if layer is not None]
     if _withheld is not None:
-        _withheld.append(layers)
+        _withheld.append(layers + inner)
         return []
     if report:
-        for layer in layers:
+        for layer in layers + inner:
             roles.mark_report(layer)
-    if len(layers) < 2 or not group_title:
-        for layer in layers:
+    several = len(layers) + len(inner) > 1
+    if group is None and not (several and group_title):
+        for layer in layers + inner:
             project.addMapLayer(layer)
-        return layers
+        return layers + inner
     root = project.layerTreeRoot()
-    # a rerun gets its own group, numbered, so its layers are not taken for the earlier ones
-    title, n = group_title, 2
-    while root.findGroup(title) is not None:
-        title = f"{group_title} ({n})"
-        n += 1
-    group = root.insertGroup(0, title)
+    if group is None:
+        group = root
+    if several and group_title:
+        # a rerun gets its own group, numbered, so its layers are not taken for the earlier ones
+        title, n = group_title, 2
+        while root.findGroup(title) is not None:
+            title = f"{group_title} ({n})"
+            n += 1
+        group, index = group.insertGroup(index, title), 0
     for layer in layers:
         project.addMapLayer(layer, False)
-        group.addLayer(layer)
-    return layers
+        group.insertLayer(index, layer)
+        index += 1
+    if inner:
+        subgroup = group.insertGroup(index, inner_title)
+        for layer in inner:
+            project.addMapLayer(layer, False)
+            subgroup.addLayer(layer)
+    return layers + inner
 
 
 def add_features(layer, features):

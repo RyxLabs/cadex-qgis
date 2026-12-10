@@ -54,7 +54,8 @@ coordonate, layerul de construcții nu se scrie, iar rularea dă un avertisment.
 imobile și construcții, inclusiv înregistrările fără coordonate, și, când există, foaia
 Probleme, cu fișierele necitite și observațiile despre fișiere.</li>
 <li><b>Desen DXF cu etichete</b> (opțional): contururile, cu etichetele alese în fila Etichete
-DXF a ferestrei.</li>
+DXF a ferestrei. Contururile imobilelor și ale construcțiilor sunt pe câte un layer, în
+culorile din QGIS, iar etichetele pe layere al căror nume începe cu TEXT_.</li>
 </ul>
 <h4>Rularea se oprește când</h4>
 <ul>
@@ -603,8 +604,9 @@ mai mare decât suma din acte, Factor este 1, iar Diminuare este 0.</li>
 
 TOOLS = {
     "convert_cgxml": QT_TRANSLATE_NOOP("CADex", """
-<p>Citește fișierele CGXML și scrie un layer de imobile și unul de construcții. Livrările și
-exporturile eTerra se citesc după aceleași reguli.</p>
+<p>Citește fișierele CGXML și scrie un layer de imobile și unul de construcții, sau câte unul
+pentru fiecare destinație a construcțiilor. Livrările și exporturile eTerra se citesc după
+aceleași reguli.</p>
 <h4>Ce alegeți</h4>
 <ul>
 <li><b>Sursa:</b> un folder, cu sau fără subfolderele lui, o arhivă ZIP sau unul ori mai multe
@@ -612,6 +614,13 @@ fișiere .cgxml. Le puteți și trage în câmp din Explorer. Dintr-un folder se
 fișierele .cgxml; o arhivă ZIP aflată într-un folder nu se citește și se alege separat.</li>
 <li><b>Formatul:</b> GeoPackage, cu ambele layere într-un fișier, Shapefile, câte un fișier pe
 layer, DXF cu etichete sau Excel, cu toate înregistrările, inclusiv cele fără coordonate.</li>
+<li><b>Construcțiile:</b> într-un singur layer sau câte un layer pentru fiecare destinație,
+numit după ea: CL - Construcții de locuințe în albastru, CA - Construcții anexă în maro,
+CIE - Construcții industriale și edilitare în verde și CAS - Construcții administrative și
+social-culturale în turcoaz, apoi celelalte coduri și Construcții fără destinație, în violet.
+În proiect, layerele destinațiilor stau într-un grup cu numele scris la Nume layer
+construcții. Excel păstrează construcțiile într-o singură foaie, cu destinația în coloana
+ei.</li>
 <li><b>Coloanele:</b> în fila Coloane alegeți ce coloane se scriu, în ce ordine și cu ce nume
 de câmp, ca layerele să aibă structura folosită în firma dumneavoastră. În Excel, capul de
 tabel are denumirea coloanei. În GeoPackage și Shapefile, numele de câmp pot avea doar litere
@@ -624,6 +633,22 @@ etichete, numite după sursă, de exemplu Imobile livrare_v2. Fișierele GeoPack
 își păstrează simbologia și rămân marcate ca rezultate ale conversiei și când le deschideți
 din nou. La final vedeți câte imobile și construcții s-au citit, ce fișiere nu au putut fi
 citite și câte înregistrări nu apar pe hartă, după motiv.</p>
+<p>Conversia verifică și geometria, după regulile Verificării Topologice: contururile invalide
+sau din mai multe părți, imobilele care se suprapun, construcțiile care ies din imobilul lor și
+construcțiile care se suprapun. Rezultatul spune câte probleme de geometrie s-au găsit.</p>
+<p>Lângă hartă se deschide panoul Imobile CGXML, cu imobilele și problemele conversiei. Un clic
+pe un imobil îl arată pe hartă, iar sub listă apar problemele lui. Căutați după ID, IE, tarla
+(T12), sector (S3), parcelă, proprietar, și fără diacritice, sau după numele fișierului;
+filtrul arată doar imobilele cu probleme, pe cele fără geometrie sau pe cele cu construcții.
+În fila Probleme, problemele sunt grupate după fel, iar un clic pe una arată pe hartă imobilul,
+construcția sau punctul la care se referă. La o construcție care iese din imobil, cercul
+marchează colțul ei cel mai depărtat de imobil, la care se referă distanța din textul
+problemei. Un clic dreapta pe hartă, pe un imobil al conversiei, îl arată în panou. Ctrl+C
+copiază rândurile alese, gata de lipit în Excel.</p>
+<p>Panoul arată ultima conversie și se golește când deschideți alt proiect. Dacă l-ați închis,
+îl redeschideți, cu aceeași conversie, din meniul Vector > CADex > Panoul Imobile CGXML sau cu
+butonul Arată panoul Imobile CGXML din fereastra conversiei. Golurile dintre imobile și
+punctele neracordate nu apar aici; le găsește Verificare Topologică.</p>
 <h4>Bine de știut</h4>
 <ul>
 <li>O arhivă ZIP deteriorată sau blocată, un folder care nu poate fi citit și un fișier de
@@ -640,20 +665,32 @@ este o insulă, adică o parte separată a imobilului.</li>
 <li>Înregistrările fără coordonate în fișier, cele ale căror puncte nu închid o suprafață și
 cele cu o coordonată care nu este număr sau este în afara României nu apar pe hartă; formatul
 Excel le cuprinde.</li>
+<li>În DXF, contururile imobilelor sunt pe un layer magenta, iar ale construcțiilor pe unul
+albastru deschis, aceleași culori ca în QGIS; fiecare contur ia culoarea layerului său.
+Layerele poartă numele scrise la Nume layer imobile și Nume layer construcții, cu majuscule și
+fără diacritice, implicit IMOBILE și CONSTRUCTII, iar etichetele sunt pe layere cu același
+nume precedat de TEXT_, albe pe fundal negru și negre pe fundal alb. Cu câte un layer pentru
+fiecare destinație, construcțiile sunt pe layere numite după destinație, fără diacritice, de
+exemplu CL - Constructii de locuinte, cu etichetele pe TEXT_CL - Constructii de locuinte, în
+culorile din fereastră.</li>
 <li>În DXF, eticheta unui imobil se pune în partea lui neacoperită de construcții, astfel încât
 să nu stea peste etichetele acestora. Textul etichetelor are cel mult 2,5 m înălțime la imobile
 și cel mult 1,5 m la construcții.</li>
-<li>În detaliile rezultatului apar și: o valoare care nu este număr într-un câmp numeric, care
-rămâne necompletată; o parcelă, o construcție sau un punct fără identificatorul imobilului din
-fișier, citite ca ale lui; un contur a cărui suprafață diferă cu mai mult de 1 mp de suprafața
-măsurată din fișier.</li>
+<li>În detaliile rezultatului și în fila Probleme a panoului apar și: o valoare care nu este
+număr într-un câmp numeric, care rămâne necompletată; o parcelă, o construcție sau un punct fără
+identificatorul imobilului din fișier, citite ca ale lui; un contur a cărui suprafață diferă cu
+mai mult de 1 mp de suprafața măsurată din fișier.</li>
 <li>Un imobil care apare în mai multe fișiere ale aceluiași UAT, după ID sau, fără ID, după
 IE, este semnalat, pentru că poligonul lui apare de mai multe ori în rezultat. Același număr
 în două UAT-uri nu este o dublură.</li>
 <li>O conversie anulată sau nereușită lasă neschimbate fișierele rezultate anterior, iar
-layerele lor, eliminate din proiect la pornirea conversiei, sunt adăugate la loc. O conversie
-nouă înlocuiește toate fișierele unui Shapefile cu același nume, inclusiv indexul
-spațial.</li>
+layerele lor, eliminate din proiect la pornirea conversiei, sunt adăugate la loc, în grupurile
+în care erau. După o conversie reușită, layerele noi iau locul celor înlocuite, în același grup;
+grupurile în care erau doar layere înlocuite și care nu primesc layere noi sunt eliminate. O
+conversie nouă înlocuiește toate fișierele unui Shapefile cu același nume, inclusiv indexul
+spațial, și șterge Shapefile-urile de construcții ale unei conversii anterioare cu același nume
+pe care nu le mai scrie, de exemplu pe cele ale destinațiilor când alegeți un singur layer;
+fereastra le numește înainte.</li>
 </ul>
 """),
     "intravilan_report": QT_TRANSLATE_NOOP("CADex", """
