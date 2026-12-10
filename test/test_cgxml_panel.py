@@ -705,11 +705,17 @@ class ProblemTests(PanelTest):
         panel.tabs.setCurrentIndex(cgxml_panel.PROBLEMS_TAB)
         [row] = self.rows_of(self.group(panel, "Suprafața"))
         tree = panel.problems_tree
-        self.iface.mainWindow().resizeDocks([panel], [180], Qt.Orientation.Horizontal)
-        QApplication.processEvents()
-        self.assertLess(tree.columnWidth(2), 10 * tree.fontMetrics().averageCharWidth())
-        one_line = 2 * tree.fontMetrics().height()
-        self.assertTrue(helpers.wait(lambda: tree.visualItemRect(row).height() < one_line, 5))
+        average = tree.fontMetrics().averageCharWidth()
+        # squeezed, the column keeps about the header's default section size; how many
+        # characters that holds depends on the platform's font, so the limit is set above it
+        chars = 2 * tree.header().defaultSectionSize() // average
+        with mock.patch.object(cgxml_panel, "WRAP_MIN_CHARS", chars):
+            self.iface.mainWindow().resizeDocks([panel], [180], Qt.Orientation.Horizontal)
+            QApplication.processEvents()
+            self.assertLess(tree.columnWidth(2), chars * average)
+            one_line = 2 * tree.fontMetrics().height()
+            self.assertTrue(
+                helpers.wait(lambda: tree.visualItemRect(row).height() < one_line, 5))
 
     def test_a_long_group_lists_its_problems_a_batch_at_a_time(self):
         with mock.patch.object(cgxml_panel, "TREE_LIMIT", 2):
